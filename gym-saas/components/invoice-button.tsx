@@ -1,0 +1,413 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+
+interface InvoiceButtonProps {
+  invoiceNo: string;
+  gymName: string;
+  gymPhone?: string;
+  gymAddress?: string;
+  memberName: string;
+  memberPhone?: string;
+  amount: number;
+  dueAmount?: number;
+  paidOn: string;
+  notes?: string;
+}
+
+function formatWaPhone(rawPhone?: string) {
+  if (!rawPhone) return "";
+  const digits = rawPhone.replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00")) return digits.slice(2);
+  if (digits.startsWith("03") && digits.length === 11) return "92" + digits.slice(1);
+  return digits;
+}
+
+export function InvoiceButton({
+  invoiceNo,
+  gymName,
+  gymPhone,
+  gymAddress,
+  memberName,
+  memberPhone,
+  amount,
+  dueAmount = 0,
+  paidOn,
+  notes = "Membership Fee",
+}: InvoiceButtonProps) {
+  const [open, setOpen] = useState(false);
+  const [copiedImg, setCopiedImg] = useState(false);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  const waPhone = formatWaPhone(memberPhone);
+
+  const waLines = [
+    `*${gymName.trim()}*`,
+    gymAddress ? gymAddress.trim() : "",
+    gymPhone ? `Tel: ${gymPhone.trim()}` : "",
+    `------------------------`,
+    `Receipt No: ${invoiceNo}`,
+    `Date: ${paidOn}`,
+    `Member: ${memberName.trim()}`,
+    `Details: ${notes.trim()}`,
+    `*Amount Paid: Rs. ${amount.toLocaleString()}*`,
+    dueAmount > 0
+      ? `Remaining Due: Rs. ${dueAmount.toLocaleString()}`
+      : `Status: PAID IN FULL`,
+    `------------------------`,
+    `*IMPORTANT MEMBERSHIP POLICY*`,
+    `1. All Membership Fees Are Strictly Non-Refundable.`,
+    `2. Memberships Are Non-Transferable and Cannot Be Transferred to Any Other Person.`,
+    `3. No Membership Adjustments, Extensions, or Fee Adjustments Will Be Allowed.`,
+    `------------------------`,
+    `Thank you for training with us!`,
+  ].filter(Boolean);
+
+  const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(
+    waLines.join("\n")
+  )}`;
+
+  const handlePrint = () => {
+    const printWin = window.open("", "_blank", "width=420,height=720");
+    if (!printWin) return;
+
+    printWin.document.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <title>Receipt ${invoiceNo}</title>
+          <style>
+            body {
+              font-family: 'Courier New', Courier, monospace;
+              padding: 20px;
+              max-width: 320px;
+              margin: 0 auto;
+              color: #000;
+            }
+            .center { text-align: center; }
+            .bold { font-weight: bold; }
+            .line { border-top: 1px dashed #000; margin: 10px 0; }
+            .row { display: flex; justify-content: space-between; margin: 5px 0; font-size: 13px; }
+            .total { font-size: 16px; font-weight: bold; margin-top: 8px; }
+            .policy { font-size: 10px; line-height: 1.4; margin-top: 8px; }
+            .policy-title { font-weight: bold; text-align: center; margin-bottom: 4px; font-size: 11px; }
+            .policy ol { margin: 0; padding-left: 16px; }
+            .policy li { margin-bottom: 3px; }
+            @media print {
+              body { padding: 0; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="center">
+            <div class="bold" style="font-size:18px;">${gymName}</div>
+            ${gymAddress ? `<div style="font-size:11px;">${gymAddress}</div>` : ""}
+            ${gymPhone ? `<div style="font-size:11px;">Tel: ${gymPhone}</div>` : ""}
+          </div>
+          <div class="line"></div>
+          <div class="row"><span>Receipt No:</span><span class="bold">${invoiceNo}</span></div>
+          <div class="row"><span>Date:</span><span>${paidOn}</span></div>
+          <div class="row"><span>Member:</span><span class="bold">${memberName}</span></div>
+          ${memberPhone ? `<div class="row"><span>Phone:</span><span>${memberPhone}</span></div>` : ""}
+          <div class="line"></div>
+          <div class="row"><span>Description:</span><span>${notes}</span></div>
+          <div class="row total"><span>PAID:</span><span>Rs. ${amount.toLocaleString()}</span></div>
+          ${
+            dueAmount > 0
+              ? `<div class="row"><span>Remaining Due:</span><span>Rs. ${dueAmount.toLocaleString()}</span></div>`
+              : `<div class="row"><span>Balance:</span><span>Rs. 0 (Cleared)</span></div>`
+          }
+          <div class="line"></div>
+          <div class="policy">
+            <div class="policy-title">IMPORTANT MEMBERSHIP POLICY</div>
+            <ol>
+              <li>All Membership Fees Are Strictly Non-Refundable.</li>
+              <li>Memberships Are Non-Transferable and Cannot Be Transferred to Any Other Person.</li>
+              <li>No Membership Adjustments, Extensions, or Fee Adjustments Will Be Allowed.</li>
+            </ol>
+          </div>
+          <div class="line"></div>
+          <div class="center" style="font-size:11px; margin-top:10px;">
+            Official Payment Receipt<br/>Powered by GymPulse
+          </div>
+          <script>
+            window.onload = function() { window.print(); };
+          </script>
+        </body>
+      </html>
+    `);
+    printWin.document.close();
+  };
+
+  const handleCopyReceiptImage = async () => {
+    try {
+      const canvas = document.createElement("canvas");
+      const scale = 2;
+      const width = 400;
+      const height = 560;
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      ctx.scale(scale, scale);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.fillStyle = "#10b981";
+      ctx.fillRect(0, 0, width, 10);
+
+      ctx.fillStyle = "#09090b";
+      ctx.font = "bold 20px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(gymName, width / 2, 46);
+
+      ctx.fillStyle = "#52525b";
+      ctx.font = "12px sans-serif";
+      if (gymAddress) ctx.fillText(gymAddress.slice(0, 50), width / 2, 66);
+      if (gymPhone) ctx.fillText(`Tel: ${gymPhone}`, width / 2, 84);
+
+      ctx.strokeStyle = "#d4d4d8";
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(24, 102);
+      ctx.lineTo(width - 24, 102);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const drawRow = (label: string, val: string, y: number, boldVal = false) => {
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#71717a";
+        ctx.font = "13px sans-serif";
+        ctx.fillText(label, 28, y);
+
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#09090b";
+        ctx.font = boldVal ? "bold 13px sans-serif" : "13px sans-serif";
+        ctx.fillText(val, width - 28, y);
+      };
+
+      drawRow("Receipt No", invoiceNo, 132, true);
+      drawRow("Date", paidOn, 160);
+      drawRow("Member", memberName, 188, true);
+      drawRow("Details", notes.slice(0, 34), 216);
+
+      ctx.fillStyle = "#ecfdf5";
+      ctx.fillRect(24, 240, width - 48, 52);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#065f46";
+      ctx.font = "bold 14px sans-serif";
+      ctx.fillText("AMOUNT PAID", 38, 271);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#059669";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText(`Rs. ${amount.toLocaleString()}`, width - 38, 273);
+
+      drawRow(
+        "Remaining Balance",
+        dueAmount > 0
+          ? `Rs. ${dueAmount.toLocaleString()}`
+          : "Rs. 0 (Paid in Full)",
+        320,
+        true
+      );
+
+      ctx.fillStyle = "#f4f4f5";
+      ctx.fillRect(24, 344, width - 48, 162);
+      ctx.strokeStyle = "#e4e4e7";
+      ctx.strokeRect(24, 344, width - 48, 162);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#18181b";
+      ctx.font = "bold 11px sans-serif";
+      ctx.fillText("IMPORTANT MEMBERSHIP POLICY", width / 2, 366);
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#3f3f46";
+      ctx.font = "10.5px sans-serif";
+      ctx.fillText("1. All Membership Fees Are Strictly Non-Refundable.", 36, 390);
+      ctx.fillText("2. Memberships Are Non-Transferable and Cannot Be", 36, 412);
+      ctx.fillText("   Transferred to Any Other Person.", 36, 427);
+      ctx.fillText("3. No Membership Adjustments, Extensions, or Fee", 36, 449);
+      ctx.fillText("   Adjustments Will Be Allowed.", 36, 464);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#71717a";
+      ctx.font = "11px sans-serif";
+      ctx.fillText(
+        "Official Gym Payment Receipt • Powered by GymPulse",
+        width / 2,
+        534
+      );
+
+      canvas.toBlob(async (blob) => {
+        if (!blob) return;
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({ "image/png": blob }),
+          ]);
+          setCopiedImg(true);
+          setTimeout(() => setCopiedImg(false), 3000);
+        } catch {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${invoiceNo}.png`;
+          a.click();
+          URL.revokeObjectURL(url);
+        }
+      }, "image/png");
+    } catch {
+      // Ignore canvas error
+    }
+  };
+
+  return (
+    <>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="px-2 py-1 text-xs font-medium border rounded hover:bg-muted"
+        >
+          Print
+        </button>
+        {waPhone && (
+          <a
+            href={waUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="px-2 py-1 text-xs font-medium bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 rounded hover:bg-emerald-500/25"
+          >
+            WA Text
+          </a>
+        )}
+      </div>
+
+      {mounted &&
+        open &&
+        createPortal(
+          <div
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-xl border bg-background p-5 shadow-2xl space-y-4 my-auto"
+            >
+              <div className="flex items-center justify-between border-b pb-3">
+                <span className="font-bold text-sm">Receipt Preview</span>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="px-2 py-1 text-xs font-medium rounded-md border hover:bg-muted text-muted-foreground hover:text-foreground"
+                >
+                  ✕ Close
+                </button>
+              </div>
+
+              <div className="p-4 rounded-lg border bg-white text-black font-mono text-xs space-y-2 max-h-[60vh] overflow-y-auto">
+                <div className="text-center border-b border-dashed border-gray-400 pb-2">
+                  <div className="font-bold text-base">{gymName}</div>
+                  {gymAddress && <div className="text-[11px]">{gymAddress}</div>}
+                  {gymPhone && <div className="text-[11px]">Tel: {gymPhone}</div>}
+                </div>
+
+                <div className="flex justify-between">
+                  <span>Receipt No:</span>
+                  <span className="font-bold">{invoiceNo}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Date:</span>
+                  <span>{paidOn}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Member:</span>
+                  <span className="font-bold">{memberName}</span>
+                </div>
+
+                <div className="border-t border-dashed border-gray-400 pt-2 flex justify-between">
+                  <span>Details:</span>
+                  <span className="text-right">{notes}</span>
+                </div>
+                <div className="flex justify-between text-sm font-bold pt-1">
+                  <span>PAID:</span>
+                  <span>Rs. {amount.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between text-[11px]">
+                  <span>Remaining Due:</span>
+                  <span>Rs. {dueAmount.toLocaleString()}</span>
+                </div>
+
+                <div className="border-t border-dashed border-gray-400 pt-2 space-y-1 text-[10px] leading-snug text-gray-800">
+                  <div className="font-bold text-center text-[10.5px]">
+                    IMPORTANT MEMBERSHIP POLICY
+                  </div>
+                  <ol className="list-decimal pl-4 space-y-0.5">
+                    <li>All Membership Fees Are Strictly Non-Refundable.</li>
+                    <li>
+                      Memberships Are Non-Transferable and Cannot Be Transferred
+                      to Any Other Person.
+                    </li>
+                    <li>
+                      No Membership Adjustments, Extensions, or Fee Adjustments
+                      Will Be Allowed.
+                    </li>
+                  </ol>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="py-2 bg-primary text-primary-foreground rounded-lg text-xs font-semibold"
+                >
+                  Print / PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyReceiptImage}
+                  className="py-2 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700"
+                >
+                  {copiedImg ? "✓ Copied!" : "Copy Image"}
+                </button>
+                {waPhone && (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="py-2 text-center bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-700"
+                  >
+                    Open WhatsApp
+                  </a>
+                )}
+              </div>
+              <p className="text-[11px] text-center text-muted-foreground">
+                Click outside or press <strong>ESC</strong> to close •{" "}
+                <strong>Copy Image</strong> + <strong>Ctrl+V</strong> in WhatsApp
+              </p>
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}
