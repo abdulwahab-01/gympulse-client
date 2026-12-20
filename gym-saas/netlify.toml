@@ -1,5 +1,4 @@
 [build]
-  base = "gym-saas"
   command = "npm run build"
 
 [[plugins]]
