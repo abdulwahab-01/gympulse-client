@@ -1,0 +1,6 @@
+[build]
+  base = "gym-saas"
+  command = "npm run build"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
