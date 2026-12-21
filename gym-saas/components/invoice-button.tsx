@@ -85,6 +85,7 @@ export function InvoiceButton({
   const handlePrint = () => {
     const printWin = window.open("", "_blank", "width=420,height=720");
     if (!printWin) return;
+    const logoUrl = `${window.location.origin}/logo.png`;
 
     printWin.document.write(`
       <!DOCTYPE html>
@@ -101,6 +102,7 @@ export function InvoiceButton({
             }
             .center { text-align: center; }
             .bold { font-weight: bold; }
+            .logo { max-height: 60px; max-width: 140px; object-fit: contain; margin: 0 auto 8px; display: block; }
             .line { border-top: 1px dashed #000; margin: 10px 0; }
             .row { display: flex; justify-content: space-between; margin: 5px 0; font-size: 13px; }
             .total { font-size: 16px; font-weight: bold; margin-top: 8px; }
@@ -115,6 +117,7 @@ export function InvoiceButton({
         </head>
         <body>
           <div class="center">
+            <img src="${logoUrl}" alt="${gymName}" class="logo" onerror="this.style.display='none'" />
             <div class="bold" style="font-size:18px;">${gymName}</div>
             ${gymAddress ? `<div style="font-size:11px;">${gymAddress}</div>` : ""}
             ${gymPhone ? `<div style="font-size:11px;">Tel: ${gymPhone}</div>` : ""}
@@ -143,7 +146,7 @@ export function InvoiceButton({
           </div>
           <div class="line"></div>
           <div class="center" style="font-size:11px; margin-top:10px;">
-            Official Payment Receipt<br/>Powered by GymPulse
+            Official Payment Receipt<br/>${gymName}
           </div>
           <script>
             window.onload = function() { window.print(); };
@@ -159,7 +162,7 @@ export function InvoiceButton({
       const canvas = document.createElement("canvas");
       const scale = 2;
       const width = 400;
-      const height = 560;
+      const height = 620;
       canvas.width = width * scale;
       canvas.height = height * scale;
       const ctx = canvas.getContext("2d");
@@ -173,21 +176,40 @@ export function InvoiceButton({
       ctx.fillStyle = "#10b981";
       ctx.fillRect(0, 0, width, 10);
 
+      // Load client logo onto canvas
+      let yOffset = 0;
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          const maxH = 54;
+          const maxW = 140;
+          const ratio = Math.min(maxW / img.width, maxH / img.height);
+          const drawW = img.width * ratio;
+          const drawH = img.height * ratio;
+          ctx.drawImage(img, (width - drawW) / 2, 22, drawW, drawH);
+          yOffset = 62;
+          resolve();
+        };
+        img.onerror = () => resolve();
+        img.src = "/logo.png";
+      });
+
       ctx.fillStyle = "#09090b";
       ctx.font = "bold 20px sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(gymName, width / 2, 46);
+      ctx.fillText(gymName, width / 2, 46 + yOffset);
 
       ctx.fillStyle = "#52525b";
       ctx.font = "12px sans-serif";
-      if (gymAddress) ctx.fillText(gymAddress.slice(0, 50), width / 2, 66);
-      if (gymPhone) ctx.fillText(`Tel: ${gymPhone}`, width / 2, 84);
+      if (gymAddress) ctx.fillText(gymAddress.slice(0, 50), width / 2, 66 + yOffset);
+      if (gymPhone) ctx.fillText(`Tel: ${gymPhone}`, width / 2, 84 + yOffset);
 
       ctx.strokeStyle = "#d4d4d8";
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(24, 102);
-      ctx.lineTo(width - 24, 102);
+      ctx.moveTo(24, 102 + yOffset);
+      ctx.lineTo(width - 24, 102 + yOffset);
       ctx.stroke();
       ctx.setLineDash([]);
 
@@ -195,12 +217,12 @@ export function InvoiceButton({
         ctx.textAlign = "left";
         ctx.fillStyle = "#71717a";
         ctx.font = "13px sans-serif";
-        ctx.fillText(label, 28, y);
+        ctx.fillText(label, 28, y + yOffset);
 
         ctx.textAlign = "right";
         ctx.fillStyle = "#09090b";
         ctx.font = boldVal ? "bold 13px sans-serif" : "13px sans-serif";
-        ctx.fillText(val, width - 28, y);
+        ctx.fillText(val, width - 28, y + yOffset);
       };
 
       drawRow("Receipt No", invoiceNo, 132, true);
@@ -209,16 +231,16 @@ export function InvoiceButton({
       drawRow("Details", notes.slice(0, 34), 216);
 
       ctx.fillStyle = "#ecfdf5";
-      ctx.fillRect(24, 240, width - 48, 52);
+      ctx.fillRect(24, 240 + yOffset, width - 48, 52);
       ctx.textAlign = "left";
       ctx.fillStyle = "#065f46";
       ctx.font = "bold 14px sans-serif";
-      ctx.fillText("AMOUNT PAID", 38, 271);
+      ctx.fillText("AMOUNT PAID", 38, 271 + yOffset);
 
       ctx.textAlign = "right";
       ctx.fillStyle = "#059669";
       ctx.font = "bold 20px sans-serif";
-      ctx.fillText(`Rs. ${amount.toLocaleString()}`, width - 38, 273);
+      ctx.fillText(`Rs. ${amount.toLocaleString()}`, width - 38, 273 + yOffset);
 
       drawRow(
         "Remaining Balance",
@@ -230,31 +252,31 @@ export function InvoiceButton({
       );
 
       ctx.fillStyle = "#f4f4f5";
-      ctx.fillRect(24, 344, width - 48, 162);
+      ctx.fillRect(24, 344 + yOffset, width - 48, 162);
       ctx.strokeStyle = "#e4e4e7";
-      ctx.strokeRect(24, 344, width - 48, 162);
+      ctx.strokeRect(24, 344 + yOffset, width - 48, 162);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#18181b";
       ctx.font = "bold 11px sans-serif";
-      ctx.fillText("IMPORTANT MEMBERSHIP POLICY", width / 2, 366);
+      ctx.fillText("IMPORTANT MEMBERSHIP POLICY", width / 2, 366 + yOffset);
 
       ctx.textAlign = "left";
       ctx.fillStyle = "#3f3f46";
       ctx.font = "10.5px sans-serif";
-      ctx.fillText("1. All Membership Fees Are Strictly Non-Refundable.", 36, 390);
-      ctx.fillText("2. Memberships Are Non-Transferable and Cannot Be", 36, 412);
-      ctx.fillText("   Transferred to Any Other Person.", 36, 427);
-      ctx.fillText("3. No Membership Adjustments, Extensions, or Fee", 36, 449);
-      ctx.fillText("   Adjustments Will Be Allowed.", 36, 464);
+      ctx.fillText("1. All Membership Fees Are Strictly Non-Refundable.", 36, 390 + yOffset);
+      ctx.fillText("2. Memberships Are Non-Transferable and Cannot Be", 36, 412 + yOffset);
+      ctx.fillText("   Transferred to Any Other Person.", 36, 427 + yOffset);
+      ctx.fillText("3. No Membership Adjustments, Extensions, or Fee", 36, 449 + yOffset);
+      ctx.fillText("   Adjustments Will Be Allowed.", 36, 464 + yOffset);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#71717a";
       ctx.font = "11px sans-serif";
       ctx.fillText(
-        "Official Gym Payment Receipt • Powered by GymPulse",
+        `Official Gym Payment Receipt • ${gymName}`,
         width / 2,
-        534
+        534 + yOffset
       );
 
       canvas.toBlob(async (blob) => {
@@ -325,6 +347,11 @@ export function InvoiceButton({
 
               <div className="p-4 rounded-lg border bg-white text-black font-mono text-xs space-y-2 max-h-[60vh] overflow-y-auto">
                 <div className="text-center border-b border-dashed border-gray-400 pb-2">
+                  <img
+                    src="/logo.png"
+                    alt={gymName}
+                    className="h-12 w-auto mx-auto mb-1.5 object-contain"
+                  />
                   <div className="font-bold text-base">{gymName}</div>
                   {gymAddress && <div className="text-[11px]">{gymAddress}</div>}
                   {gymPhone && <div className="text-[11px]">Tel: {gymPhone}</div>}
