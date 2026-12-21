@@ -307,15 +307,19 @@ export default async function ProtectedDashboard({
       .from("payments")
       .select("id, paid_on, created_at, amount, notes, member_id")
       .eq("gym_id", gymId)
+      .gte("paid_on", periodStart)
+      .lte("paid_on", periodEnd)
       .order("paid_on", { ascending: false })
       .order("created_at", { ascending: false })
-      .limit(1000),
+      .limit(200),
     supabase
       .from("expenses")
       .select("id, title, category, amount, expense_date")
       .eq("gym_id", gymId)
+      .gte("expense_date", periodStart)
+      .lte("expense_date", periodEnd)
       .order("expense_date", { ascending: false })
-      .limit(500),
+      .limit(200),
     supabase
       .from("check_ins")
       .select("member_id")
