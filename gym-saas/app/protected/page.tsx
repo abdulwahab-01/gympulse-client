@@ -280,8 +280,9 @@ export default async function ProtectedDashboard({
     periodLabel = `Year ${curY}`;
   }
 
-  const fiveDaysFromNow = new Date(pktNow.getTime() + 5 * 24 * 60 * 60 * 1000);
-  const fiveDaysStr = fiveDaysFromNow.toISOString().split("T")[0];
+  // Updated: 2 days before expiry reminder window
+  const twoDaysFromNow = new Date(pktNow.getTime() + 2 * 24 * 60 * 60 * 1000);
+  const twoDaysStr = twoDaysFromNow.toISOString().split("T")[0];
 
   const [
     { data: plans },
@@ -360,7 +361,7 @@ export default async function ProtectedDashboard({
     return jd >= periodStart && jd <= periodEnd;
   }).length;
   const expiringSoonCount = activeMembersList.filter(
-    (m) => toDateStr(m.expiry_date, "") <= fiveDaysStr
+    (m) => toDateStr(m.expiry_date, "") <= twoDaysStr
   ).length;
 
   const periodPayments = (payments || []).filter((p) => {
@@ -432,7 +433,7 @@ export default async function ProtectedDashboard({
     }
     if (filter === "expiring") {
       const ed = toDateStr(m.expiry_date, "");
-      return ed >= todayStr && ed <= fiveDaysStr;
+      return ed >= todayStr && ed <= twoDaysStr;
     }
     if (filter === "dues") return Number(m.due_amount || 0) > 0;
 
@@ -909,6 +910,11 @@ export default async function ProtectedDashboard({
                 Live Club Operations
               </div>
               <div className="flex items-center gap-3">
+                <img
+                  src="/logo.png"
+                  alt={gym.name}
+                  className="h-12 w-12 rounded-xl object-contain bg-background/80 border border-emerald-500/30 p-1"
+                />
                 <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
                   {gym.name}
                 </h1>
@@ -1511,7 +1517,7 @@ export default async function ProtectedDashboard({
                     : "bg-background/60 hover:bg-muted"
                 }`}
               >
-                Expiring ({expiringSoonCount})
+                Expiring in 2d ({expiringSoonCount})
               </a>
             </div>
           </div>
@@ -1559,6 +1565,7 @@ export default async function ProtectedDashboard({
                   const joinStr = toDateStr(m.join_date, "");
                   const expStr = toDateStr(m.expiry_date, "");
                   const isExpired = expStr < todayStr;
+                  const isExpiringInTwoDays = !isExpired && expStr <= twoDaysStr;
                   const dueAmt = Number(m.due_amount || 0);
                   const isCheckedIn = checkedInIds.has(m.id);
                   const waNumber = formatInternationalPhone(m.phone || "");
@@ -1644,6 +1651,11 @@ export default async function ProtectedDashboard({
                           {paidMemberIdsInPeriod.has(m.id) && (
                             <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
                               Paid in {periodLabel}
+                            </span>
+                          )}
+                          {isExpiringInTwoDays && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-500/15 text-amber-400 border border-amber-500/25">
+                              Expiring Soon
                             </span>
                           )}
                         </div>
@@ -1766,13 +1778,23 @@ export default async function ProtectedDashboard({
 
                         <a
                           href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
-                            `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} ${
-                              isExpired ? "expired" : "expires"
-                            } on ${expStr}.${
-                              dueAmt > 0
-                                ? ` Pending balance due: Rs. ${dueAmt}.`
-                                : ""
-                            } Please visit reception to clear/renew.`
+                            isExpired
+                              ? `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} expired on ${expStr}.${
+                                  dueAmt > 0
+                                    ? ` Pending balance due: Rs. ${dueAmt}.`
+                                    : ""
+                                } Please visit reception to renew.`
+                              : isExpiringInTwoDays
+                              ? `Assalam-o-Alaikum ${m.full_name}, Reminder: Your membership at ${gym.name} is going to expire in 2 days (on ${expStr}).${
+                                  dueAmt > 0
+                                    ? ` Pending balance due: Rs. ${dueAmt}.`
+                                    : ""
+                                } Please renew on time to continue uninterrupted access.`
+                              : `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} expires on ${expStr}.${
+                                  dueAmt > 0
+                                    ? ` Pending balance due: Rs. ${dueAmt}.`
+                                    : ""
+                                } Please visit reception to clear/renew.`
                           )}`}
                           target="_blank"
                           rel="noreferrer"
