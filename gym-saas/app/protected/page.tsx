@@ -18,6 +18,14 @@ const COUNTRY_CODES = [
   { code: "61", label: "AU (+61)" },
 ];
 
+const PLAN_TYPES = [
+  { value: "Without Cardio", label: "Gym Fee (Without Cardio)" },
+  { value: "With Cardio", label: "Gym Fee (With Cardio)" },
+  { value: "Personal Training Class", label: "Personal Training Class" },
+  { value: "Without Cardio + PT", label: "Without Cardio + PT Class" },
+  { value: "With Cardio + PT", label: "With Cardio + PT Class" },
+];
+
 function formatInternationalPhone(rawPhone: string, countryCode = "92") {
   const digits = rawPhone.replace(/\D/g, "");
   if (!digits) return "";
@@ -37,12 +45,15 @@ function buildWelcomeMessage(
   gymName: string,
   memberName: string,
   joinDate: string,
-  expiryDate: string
+  expiryDate: string,
+  regNo?: number | string | null
 ) {
+  const regLine = regNo ? [`Reg #: ${regNo}`] : [];
   return [
     `Assalam-o-Alaikum *${memberName}*!`,
     `Welcome to *${gymName}*! Your membership has been successfully registered.`,
     ``,
+    ...regLine,
     `Joining Date: ${joinDate}`,
     `Valid Until: ${expiryDate}`,
     ``,
@@ -63,6 +74,31 @@ function buildWelcomeMessage(
   ].join("\n");
 }
 
+function parseOptionalPositiveInt(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return n;
+}
+
+function formatPlanOption(p: {
+  name?: string | null;
+  plan_type?: string | null;
+  duration_days?: number | null;
+  price?: number | null;
+  pt_fee?: number | null;
+  registration_fee?: number | null;
+}) {
+  const parts = [`${Number(p.duration_days || 30)}d`, `Fee: ${Number(p.price || 0).toLocaleString()}`];
+  if (Number(p.pt_fee || 0) > 0) parts.push(`PT: ${Number(p.pt_fee).toLocaleString()}`);
+  if (Number(p.registration_fee || 0) > 0) {
+    parts.push(`Reg: ${Number(p.registration_fee).toLocaleString()}`);
+  }
+  const typeTag = p.plan_type ? ` • ${p.plan_type}` : "";
+  return `${p.name || "Plan"}${typeTag} (${parts.join(" | ")})`;
+}
+
 export default async function ProtectedDashboard({
   searchParams,
 }: {
@@ -77,6 +113,7 @@ export default async function ProtectedDashboard({
     from?: string;
     to?: string;
     edit?: string;
+    activate?: string;
     editGym?: string;
     gateStatus?: "granted" | "denied";
     gateMsg?: string;
@@ -84,6 +121,7 @@ export default async function ProtectedDashboard({
     welcomePhone?: string;
     welcomeJoin?: string;
     welcomeExpiry?: string;
+    welcomeReg?: string;
   }>;
 }) {
   const {
@@ -97,6 +135,7 @@ export default async function ProtectedDashboard({
     from = "",
     to = "",
     edit = "",
+    activate = "",
     editGym = "",
     gateStatus,
     gateMsg,
@@ -104,6 +143,7 @@ export default async function ProtectedDashboard({
     welcomePhone = "",
     welcomeJoin = "",
     welcomeExpiry = "",
+    welcomeReg = "",
   } = await searchParams;
 
   const supabase = await createClient();
@@ -338,13 +378,13 @@ export default async function ProtectedDashboard({
   ] = await Promise.all([
     supabase
       .from("plans")
-      .select("id, name, duration_days, price")
+      .select("id, name, plan_type, duration_days, price, pt_fee, registration_fee")
       .eq("gym_id", gymId)
       .order("price"),
     supabase
       .from("members")
       .select(
-        "id, full_name, father_husband_name, cnic, gender, phone, emergency_contact, address, plan_id, join_date, expiry_date, due_amount, plans(id, name, duration_days, price)"
+        "id, reg_no, status, full_name, father_husband_name, cnic, gender, phone, emergency_contact, address, plan_id, join_date, expiry_date, due_amount, plans(id, name, plan_type, duration_days, price, pt_fee, registration_fee)"
       )
       .eq("gym_id", gymId)
       .order("expiry_date", { ascending: true }),
@@ -398,12 +438,19 @@ export default async function ProtectedDashboard({
   const allMembers = members || [];
   const membersById = new Map(allMembers.map((m) => [m.id, m]));
 
-  const activeMembersList = allMembers.filter(
-    (m) => toDateStr(m.expiry_date, "") >= todayStr
-  );
-  const inactiveMembersList = allMembers.filter(
-    (m) => toDateStr(m.expiry_date, "") < todayStr
-  );
+  const maxRegNo = allMembers.reduce((max, m) => {
+    const n = Number(m.reg_no || 0);
+    return Number.isFinite(n) && n > max ? n : max;
+  }, 0);
+  const nextRegNo = maxRegNo + 1;
+
+  const isMemberInactive = (m: (typeof allMembers)[number]) => {
+    const expStr = toDateStr(m.expiry_date, "");
+    return m.status === "inactive" || (expStr !== "" && expStr < todayStr);
+  };
+
+  const activeMembersList = allMembers.filter((m) => !isMemberInactive(m));
+  const inactiveMembersList = allMembers.filter((m) => isMemberInactive(m));
 
   const activeCount = activeMembersList.length;
   const inactiveCount = inactiveMembersList.length;
@@ -427,18 +474,38 @@ export default async function ProtectedDashboard({
     paidMemberIdsInPeriod.has(m.id)
   );
 
+  const matchesMemberSearch = (
+    m: (typeof allMembers)[number],
+    rawQuery: string
+  ) => {
+    const clean = rawQuery.trim().toLowerCase();
+    if (!clean) return true;
+    const regQuery = clean.startsWith("#") ? clean.slice(1) : clean;
+    const regStr = m.reg_no ? String(m.reg_no) : "";
+    return (
+      (m.full_name || "").toLowerCase().includes(clean) ||
+      (m.phone || "").toLowerCase().includes(clean) ||
+      (m.cnic || "").toLowerCase().includes(clean) ||
+      (regStr !== "" && regStr === regQuery) ||
+      (regStr !== "" && regStr.includes(regQuery))
+    );
+  };
+
   const filteredInvoices = periodPayments.filter((p) => {
     if (!invQ.trim()) return true;
     const queryLower = invQ.trim().toLowerCase();
+    const regQuery = queryLower.startsWith("#") ? queryLower.slice(1) : queryLower;
     const invoiceNo = `inv-${String(p.id).slice(0, 6).toLowerCase()}`;
     const memberData = p.member_id ? membersById.get(p.member_id) : undefined;
     const mName = String(memberData?.full_name || "").toLowerCase();
     const mPhone = String(memberData?.phone || "").toLowerCase();
+    const mReg = memberData?.reg_no ? String(memberData.reg_no) : "";
     const notesStr = String(p.notes || "").toLowerCase();
     return (
       invoiceNo.includes(queryLower) ||
       mName.includes(queryLower) ||
       mPhone.includes(queryLower) ||
+      (mReg !== "" && mReg === regQuery) ||
       notesStr.includes(queryLower)
     );
   });
@@ -470,12 +537,7 @@ export default async function ProtectedDashboard({
   );
 
   const filteredMembers = allMembers.filter((m) => {
-    const matchesSearch =
-      !q ||
-      (m.full_name || "").toLowerCase().includes(q.toLowerCase()) ||
-      (m.phone || "").includes(q) ||
-      (m.cnic || "").includes(q);
-    if (!matchesSearch) return false;
+    if (!matchesMemberSearch(m, q)) return false;
     if (filter === "paid_period") {
       return paidMemberIdsInPeriod.has(m.id);
     }
@@ -485,28 +547,39 @@ export default async function ProtectedDashboard({
     }
     if (filter === "expiring") {
       const ed = toDateStr(m.expiry_date, "");
-      return ed >= todayStr && ed <= twoDaysStr;
+      return m.status !== "inactive" && ed >= todayStr && ed <= twoDaysStr;
     }
     if (filter === "dues") return Number(m.due_amount || 0) > 0;
 
     if (hasCustomDateFilter) {
-      return (
-        toDateStr(m.expiry_date, "") >= todayStr ||
-        paidMemberIdsInPeriod.has(m.id)
-      );
+      return !isMemberInactive(m) || paidMemberIdsInPeriod.has(m.id);
     }
-    return toDateStr(m.expiry_date, "") >= todayStr;
+    return !isMemberInactive(m);
   });
 
-  const filteredInactiveMembers = inactiveMembersList.filter((m) => {
-    if (!inactQ.trim()) return true;
-    const lower = inactQ.trim().toLowerCase();
-    return (
-      (m.full_name || "").toLowerCase().includes(lower) ||
-      (m.phone || "").toLowerCase().includes(lower) ||
-      (m.cnic || "").toLowerCase().includes(lower)
-    );
-  });
+  const filteredInactiveMembers = inactiveMembersList.filter((m) =>
+    matchesMemberSearch(m, inactQ)
+  );
+
+  const buildFilterHref = (overrides: Record<string, string> = {}) => {
+    const params = new URLSearchParams();
+    const merged: Record<string, string> = {
+      period,
+      filter,
+      q,
+      invQ,
+      inactQ,
+      month,
+      from,
+      to,
+      ...overrides,
+    };
+    Object.entries(merged).forEach(([k, v]) => {
+      if (v && v.trim() !== "") params.set(k, v);
+    });
+    const qs = params.toString();
+    return qs ? `/protected?${qs}` : "/protected";
+  };
 
   async function updateGymDetails(formData: FormData) {
     "use server";
@@ -553,11 +626,18 @@ export default async function ProtectedDashboard({
     "use server";
     const supabase = await createClient();
     const targetGymId = formData.get("gym_id") as string;
+    const rawPtFee = (formData.get("pt_fee") as string) || "";
+    const rawRegFee = (formData.get("registration_fee") as string) || "";
+
     const { error: planError } = await supabase.from("plans").insert({
       gym_id: targetGymId,
-      name: formData.get("name") as string,
-      duration_days: Number(formData.get("duration_days")),
-      price: Number(formData.get("price")),
+      name: ((formData.get("name") as string) || "").trim(),
+      plan_type: ((formData.get("plan_type") as string) || "Without Cardio").trim(),
+      duration_days: Math.max(1, Number(formData.get("duration_days") || 30)),
+      price: Math.max(0, Number(formData.get("price") || 0)),
+      pt_fee: rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : 0,
+      registration_fee:
+        rawRegFee.trim() !== "" ? Math.max(0, Number(rawRegFee)) : 0,
     });
     if (planError) {
       redirect(`/protected?error=${encodeURIComponent(planError.message)}`);
@@ -590,6 +670,11 @@ export default async function ProtectedDashboard({
       const supabase = await createClient();
       const targetGymId = formData.get("gym_id") as string;
       const planId = (formData.get("plan_id") as string) || null;
+      const accountStatus =
+        ((formData.get("account_status") as string) || "active") === "inactive"
+          ? "inactive"
+          : "active";
+      const rawRegNo = (formData.get("reg_no") as string) || "";
       const fullName = ((formData.get("full_name") as string) || "").trim();
       const fatherHusbandName = ((formData.get("father_husband_name") as string) || "").trim();
       const cnic = ((formData.get("cnic") as string) || "").trim();
@@ -597,113 +682,205 @@ export default async function ProtectedDashboard({
       const emergencyContact = ((formData.get("emergency_contact") as string) || "").trim();
       const address = ((formData.get("address") as string) || "").trim();
       const rawJoinDate = (formData.get("join_date") as string) || "";
+      const rawExpiryDate = (formData.get("expiry_date") as string) || "";
       const rawAdmissionFee = (formData.get("admission_fee") as string) || "";
       const admissionStatus =
         (formData.get("admission_status") as string) || "paid";
+      const rawPtFee = (formData.get("pt_fee") as string) || "";
       const rawFeePaid = (formData.get("fee_paid") as string) || "";
       const rawDueAmount = (formData.get("due_amount") as string) || "";
       const countryCode = (formData.get("country_code") as string) || "92";
       const rawPhone = (formData.get("phone") as string) || "";
       const formattedPhone = formatInternationalPhone(rawPhone, countryCode);
 
+      // 1. Validate / auto-generate Registration Number (highest existing + 1 per branch)
+      let regNo: number;
+      if (rawRegNo.trim() !== "") {
+        const parsed = parseOptionalPositiveInt(rawRegNo);
+        if (!parsed) {
+          redirect(
+            `/protected?error=${encodeURIComponent(
+              "Registration Number must be a positive whole number (e.g. 1, 42, 518), or leave it blank for auto-number."
+            )}`
+          );
+        }
+        regNo = parsed;
+      } else {
+        const { data: latestReg } = await supabase
+          .from("members")
+          .select("reg_no")
+          .eq("gym_id", targetGymId)
+          .not("reg_no", "is", null)
+          .order("reg_no", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        regNo = Number(latestReg?.reg_no || 0) + 1;
+      }
+
+      // 2. Load selected plan defaults
       let days = 30;
       let planPrice = 0;
+      let planPtFee = 0;
+      let planRegFee = 0;
       let planName = "";
+      let planType = "";
 
       if (planId) {
         const { data: selectedPlan } = await supabase
           .from("plans")
-          .select("name, duration_days, price")
+          .select("name, plan_type, duration_days, price, pt_fee, registration_fee")
           .eq("id", planId)
           .maybeSingle();
 
         if (selectedPlan) {
-          days = selectedPlan.duration_days || 30;
+          days = Number(selectedPlan.duration_days || 30);
           planPrice = Number(selectedPlan.price || 0);
+          planPtFee = Number(selectedPlan.pt_fee || 0);
+          planRegFee = Number(selectedPlan.registration_fee || 0);
           planName = selectedPlan.name || "";
+          planType = selectedPlan.plan_type || "";
         }
       }
 
-      const admissionFee =
-        rawAdmissionFee.trim() !== "" ? Math.max(0, Number(rawAdmissionFee)) : 0;
+      // 3. Calculate fees depending on Active vs Inactive (historical import)
+      let feePaid = 0;
+      let dueAmount = 0;
+      let paidAdmission = 0;
+      let ptPaid = 0;
 
-      const paidAdmission = admissionStatus === "paid" ? admissionFee : 0;
-      const unpaidAdmission = admissionStatus === "unpaid" ? admissionFee : 0;
-
-      const planPaid =
-        rawFeePaid.trim() !== "" ? Math.max(0, Number(rawFeePaid)) : planPrice;
-      const feePaid = planPaid + paidAdmission;
-
-      const dueAmount =
-        rawDueAmount.trim() !== ""
-          ? Math.max(0, Number(rawDueAmount)) + unpaidAdmission
-          : Math.max(0, planPrice - planPaid) + unpaidAdmission;
-
-      const joinDateStr =
-        rawJoinDate.trim() !== ""
-          ? rawJoinDate.trim().slice(0, 10)
-          : new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString().split("T")[0];
-      const [jy, jm, jd] = joinDateStr.split("-").map(Number);
-      const expiryDate = new Date(Date.UTC(jy, jm - 1, jd + days));
-      const expiryDateStr = expiryDate.toISOString().split("T")[0];
-
-      const { data: insertedMembers, error: memberError } = await supabase
-        .from("members")
-        .insert({
-          gym_id: targetGymId,
-          plan_id: planId,
-          full_name: fullName,
-          father_husband_name: fatherHusbandName || null,
-          cnic: cnic || null,
-          gender: gender || null,
-          phone: formattedPhone ? `+${formattedPhone}` : rawPhone,
-          emergency_contact: emergencyContact || null,
-          address: address || null,
-          join_date: joinDateStr,
-          expiry_date: expiryDateStr,
-          due_amount: dueAmount,
-          status: "active",
-        })
-        .select("id");
-
-      if (memberError) {
-        redirectUrl = `/protected?error=${encodeURIComponent(memberError.message)}`;
+      if (accountStatus === "inactive") {
+        // Historical old members do NOT create an invoice or auto-add unpaid plan dues
+        feePaid = 0;
+        dueAmount =
+          rawDueAmount.trim() !== "" ? Math.max(0, Number(rawDueAmount)) : 0;
       } else {
-        const newMemberId = insertedMembers?.[0]?.id;
-        if (newMemberId && feePaid > 0) {
-          const baseLabel = planName ? `${planName} fee` : "Registration fee";
-          const admissionLabel =
-            paidAdmission > 0
-              ? ` + Rs. ${paidAdmission.toLocaleString()} admission`
-              : "";
-          const dueLabel =
-            dueAmount > 0 ? ` (Rs. ${dueAmount.toLocaleString()} due)` : "";
+        const admissionFee =
+          rawAdmissionFee.trim() !== ""
+            ? Math.max(0, Number(rawAdmissionFee))
+            : planRegFee;
 
-          const { error: payError } = await supabase.from("payments").insert({
-            gym_id: targetGymId,
-            member_id: newMemberId,
-            amount: feePaid,
-            paid_on: joinDateStr,
-            payment_method: "cash",
-            notes: `${baseLabel}${admissionLabel}${dueLabel}`,
-          });
+        paidAdmission = admissionStatus === "paid" ? admissionFee : 0;
+        const unpaidAdmission = admissionStatus === "unpaid" ? admissionFee : 0;
 
-          if (payError) {
-            redirectUrl = `/protected?error=${encodeURIComponent(payError.message)}`;
-          }
+        const planPaid =
+          rawFeePaid.trim() !== "" ? Math.max(0, Number(rawFeePaid)) : planPrice;
+
+        ptPaid =
+          rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : planPtFee;
+
+        feePaid = planPaid + ptPaid + paidAdmission;
+
+        dueAmount =
+          rawDueAmount.trim() !== ""
+            ? Math.max(0, Number(rawDueAmount)) + unpaidAdmission
+            : Math.max(0, planPrice - planPaid) +
+              Math.max(0, planPtFee - ptPaid) +
+              unpaidAdmission;
+
+        // Safeguard: stop silent Custom/0 active registrations with no invoice
+        if (!planId && feePaid === 0 && dueAmount === 0) {
+          redirectUrl = `/protected?error=${encodeURIComponent(
+            "Please select a Membership Plan or enter a Fee / Due amount for Active members. For old members with no current payment, switch Account Status to Inactive (Old Member)."
+          )}`;
+        }
+      }
+
+      if (!redirectUrl) {
+        const joinDateStr =
+          rawJoinDate.trim() !== ""
+            ? rawJoinDate.trim().slice(0, 10)
+            : new Date(Date.now() + 5 * 60 * 60 * 1000)
+                .toISOString()
+                .split("T")[0];
+
+        let expiryDateStr: string;
+        if (rawExpiryDate.trim() !== "") {
+          expiryDateStr = rawExpiryDate.trim().slice(0, 10);
+        } else {
+          const [jy, jm, jd] = joinDateStr.split("-").map(Number);
+          expiryDateStr = new Date(Date.UTC(jy, jm - 1, jd + days))
+            .toISOString()
+            .split("T")[0];
         }
 
-        if (!redirectUrl && formattedPhone) {
-          redirectUrl = `/protected?welcomeName=${encodeURIComponent(
-            fullName
-          )}&welcomePhone=${encodeURIComponent(
-            formattedPhone
-          )}&welcomeJoin=${encodeURIComponent(
-            joinDateStr
-          )}&welcomeExpiry=${encodeURIComponent(expiryDateStr)}`;
+        const { data: insertedMembers, error: memberError } = await supabase
+          .from("members")
+          .insert({
+            gym_id: targetGymId,
+            reg_no: regNo,
+            plan_id: planId,
+            full_name: fullName,
+            father_husband_name: fatherHusbandName || null,
+            cnic: cnic || null,
+            gender: gender || null,
+            phone: formattedPhone ? `+${formattedPhone}` : rawPhone,
+            emergency_contact: emergencyContact || null,
+            address: address || null,
+            join_date: joinDateStr,
+            expiry_date: expiryDateStr,
+            due_amount: dueAmount,
+            status: accountStatus,
+          })
+          .select("id");
+
+        if (memberError) {
+          const friendlyMsg =
+            memberError.code === "23505"
+              ? `Registration Number #${regNo} is already used in this branch. Choose another number or leave it blank for auto-number.`
+              : memberError.message;
+          redirectUrl = `/protected?error=${encodeURIComponent(friendlyMsg)}`;
+        } else {
+          const newMemberId = insertedMembers?.[0]?.id;
+          if (accountStatus === "active" && newMemberId && feePaid > 0) {
+            const baseLabel = planName
+              ? `${planName}${planType ? ` (${planType})` : ""} fee`
+              : "Registration fee";
+            const ptLabel =
+              ptPaid > 0 ? ` + Rs. ${ptPaid.toLocaleString()} PT` : "";
+            const admissionLabel =
+              paidAdmission > 0
+                ? ` + Rs. ${paidAdmission.toLocaleString()} reg fee`
+                : "";
+            const dueLabel =
+              dueAmount > 0 ? ` (Rs. ${dueAmount.toLocaleString()} due)` : "";
+
+            const { error: payError } = await supabase.from("payments").insert({
+              gym_id: targetGymId,
+              member_id: newMemberId,
+              amount: feePaid,
+              paid_on: joinDateStr,
+              payment_method: "cash",
+              notes: `${baseLabel}${ptLabel}${admissionLabel}${dueLabel}`,
+            });
+
+            if (payError) {
+              redirectUrl = `/protected?error=${encodeURIComponent(payError.message)}`;
+            }
+          }
+
+          if (!redirectUrl && accountStatus === "active" && formattedPhone) {
+            redirectUrl = `/protected?welcomeName=${encodeURIComponent(
+              fullName
+            )}&welcomePhone=${encodeURIComponent(
+              formattedPhone
+            )}&welcomeJoin=${encodeURIComponent(
+              joinDateStr
+            )}&welcomeExpiry=${encodeURIComponent(
+              expiryDateStr
+            )}&welcomeReg=${encodeURIComponent(String(regNo))}`;
+          }
         }
       }
     } catch (err: unknown) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "digest" in err &&
+        String((err as { digest?: unknown }).digest || "").startsWith("NEXT_REDIRECT")
+      ) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : "Failed to register member";
       redirectUrl = `/protected?error=${encodeURIComponent(msg)}`;
     }
@@ -712,6 +889,119 @@ export default async function ProtectedDashboard({
     if (redirectUrl) {
       redirect(redirectUrl);
     }
+  }
+
+  async function activateMember(formData: FormData) {
+    "use server";
+    const supabase = await createClient();
+    const targetGymId = formData.get("gym_id") as string;
+    const memberId = formData.get("member_id") as string;
+    const planId = (formData.get("plan_id") as string) || null;
+    const rawStartDate = (formData.get("start_date") as string) || "";
+    const rawDuration = (formData.get("duration_days") as string) || "";
+    const rawPlanFee = (formData.get("plan_fee_paid") as string) || "";
+    const rawPtFee = (formData.get("pt_fee_paid") as string) || "";
+    const rawRegFee = (formData.get("reg_fee") as string) || "";
+    const rawNewDue = (formData.get("new_due_amount") as string) || "";
+    const returnTo = (formData.get("return_to") as string) || "/protected";
+
+    const fallbackToday = new Date(Date.now() + 5 * 60 * 60 * 1000)
+      .toISOString()
+      .split("T")[0];
+    const startDateStr =
+      rawStartDate.trim() !== "" ? rawStartDate.trim().slice(0, 10) : fallbackToday;
+
+    let planDays = 30;
+    let planPrice = 0;
+    let planPtFee = 0;
+    let planName = "";
+    let planType = "";
+
+    if (planId) {
+      const { data: selectedPlan } = await supabase
+        .from("plans")
+        .select("name, plan_type, duration_days, price, pt_fee")
+        .eq("id", planId)
+        .maybeSingle();
+
+      if (selectedPlan) {
+        planDays = Number(selectedPlan.duration_days || 30);
+        planPrice = Number(selectedPlan.price || 0);
+        planPtFee = Number(selectedPlan.pt_fee || 0);
+        planName = selectedPlan.name || "";
+        planType = selectedPlan.plan_type || "";
+      }
+    }
+
+    const days =
+      rawDuration.trim() !== "" ? Math.max(1, Number(rawDuration)) : planDays;
+
+    const [sy, sm, sd] = startDateStr.split("-").map(Number);
+    const newExpiryStr = new Date(Date.UTC(sy, sm - 1, sd + days))
+      .toISOString()
+      .split("T")[0];
+
+    // Editable fee increase/decrease without forcing fake dues when discounted
+    const planFeePaid =
+      rawPlanFee.trim() !== "" ? Math.max(0, Number(rawPlanFee)) : planPrice;
+    const ptFeePaid =
+      rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : planPtFee;
+    const regFeePaid =
+      rawRegFee.trim() !== "" ? Math.max(0, Number(rawRegFee)) : 0;
+    const newDue =
+      rawNewDue.trim() !== "" ? Math.max(0, Number(rawNewDue)) : 0;
+
+    const totalPaid = planFeePaid + ptFeePaid + regFeePaid;
+
+    const { data: currentMember } = await supabase
+      .from("members")
+      .select("due_amount")
+      .eq("id", memberId)
+      .maybeSingle();
+
+    const updatedDue = Number(currentMember?.due_amount || 0) + newDue;
+
+    const { error: updateError } = await supabase
+      .from("members")
+      .update({
+        plan_id: planId,
+        status: "active",
+        expiry_date: newExpiryStr,
+        due_amount: updatedDue,
+      })
+      .eq("id", memberId);
+
+    if (updateError) {
+      redirect(`/protected?error=${encodeURIComponent(updateError.message)}`);
+    }
+
+    if (totalPaid > 0) {
+      const baseLabel = planName
+        ? `Reactivated: ${planName}${planType ? ` (${planType})` : ""}`
+        : `Reactivated (+${days}d)`;
+      const ptLabel =
+        ptFeePaid > 0 ? ` + Rs. ${ptFeePaid.toLocaleString()} PT` : "";
+      const regLabel =
+        regFeePaid > 0 ? ` + Rs. ${regFeePaid.toLocaleString()} reg fee` : "";
+      const dueLabel =
+        newDue > 0 ? ` (Rs. ${newDue.toLocaleString()} new due)` : "";
+
+      const { error: payError } = await supabase.from("payments").insert({
+        gym_id: targetGymId,
+        member_id: memberId,
+        amount: totalPaid,
+        paid_on: startDateStr,
+        payment_method: "cash",
+        notes: `${baseLabel}${ptLabel}${regLabel}${dueLabel}`,
+      });
+
+      if (payError) {
+        redirect(`/protected?error=${encodeURIComponent(payError.message)}`);
+      }
+    }
+
+    revalidatePath("/protected");
+    redirect(returnTo);
   }
 
   async function clearDue(formData: FormData) {
@@ -781,16 +1071,39 @@ export default async function ProtectedDashboard({
     const supabase = await createClient();
     const memberId = formData.get("member_id") as string;
     const planId = (formData.get("plan_id") as string) || null;
+    const rawRegNo = (formData.get("reg_no") as string) || "";
+    const newStatus =
+      ((formData.get("status") as string) || "active") === "inactive"
+        ? "inactive"
+        : "active";
+    const returnTo = (formData.get("return_to") as string) || "/protected";
+
+    let regNoValue: number | null = null;
+    if (rawRegNo.trim() !== "") {
+      const parsed = parseOptionalPositiveInt(rawRegNo);
+      if (!parsed) {
+        redirect(
+          `/protected?error=${encodeURIComponent(
+            "Registration Number must be a positive whole number."
+          )}`
+        );
+      }
+      regNoValue = parsed;
+    }
 
     const { error: updateError } = await supabase
       .from("members")
       .update({
+        reg_no: regNoValue,
+        status: newStatus,
         full_name: formData.get("full_name") as string,
-        father_husband_name: ((formData.get("father_husband_name") as string) || "").trim() || null,
+        father_husband_name:
+          ((formData.get("father_husband_name") as string) || "").trim() || null,
         cnic: ((formData.get("cnic") as string) || "").trim() || null,
         gender: ((formData.get("gender") as string) || "").trim() || null,
         phone: formData.get("phone") as string,
-        emergency_contact: ((formData.get("emergency_contact") as string) || "").trim() || null,
+        emergency_contact:
+          ((formData.get("emergency_contact") as string) || "").trim() || null,
         address: ((formData.get("address") as string) || "").trim() || null,
         plan_id: planId,
         expiry_date: formData.get("expiry_date") as string,
@@ -799,11 +1112,15 @@ export default async function ProtectedDashboard({
       .eq("id", memberId);
 
     if (updateError) {
-      redirect(`/protected?error=${encodeURIComponent(updateError.message)}`);
+      const friendlyMsg =
+        updateError.code === "23505"
+          ? `Registration Number #${regNoValue} is already used in this branch.`
+          : updateError.message;
+      redirect(`/protected?error=${encodeURIComponent(friendlyMsg)}`);
     }
 
     revalidatePath("/protected");
-    redirect("/protected");
+    redirect(returnTo);
   }
 
   async function deleteMember(formData: FormData) {
@@ -871,15 +1188,16 @@ export default async function ProtectedDashboard({
     const memberId = formData.get("member_id") as string;
     const fullName = formData.get("full_name") as string;
     const expiryDate = formData.get("expiry_date") as string;
+    const memberStatus = (formData.get("member_status") as string) || "active";
     const dueAmount = Number(formData.get("due_amount") || 0);
     const today = new Date(Date.now() + 5 * 60 * 60 * 1000)
       .toISOString()
       .split("T")[0];
 
-    if (expiryDate < today) {
+    if (memberStatus === "inactive" || expiryDate < today) {
       redirect(
         `/protected?gateStatus=denied&gateMsg=${encodeURIComponent(
-          `ACCESS DENIED — ${fullName}'s membership expired on ${expiryDate}. Collect renewal fee before entry.`
+          `ACCESS DENIED — ${fullName}'s membership is inactive/expired (${expiryDate}). Activate or renew before entry.`
         )}`
       );
     }
@@ -905,6 +1223,130 @@ export default async function ProtectedDashboard({
     );
   }
 
+  const returnHref = buildFilterHref();
+
+  const renderEditRow = (
+    m: (typeof allMembers)[number],
+    colSpan: number,
+    expStr: string,
+    dueAmt: number
+  ) => (
+    <tr key={m.id} className="border-b bg-muted/30">
+      <td colSpan={colSpan} className="p-3">
+        <form
+          action={updateMember}
+          className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center"
+        >
+          <input type="hidden" name="member_id" value={m.id} />
+          <input type="hidden" name="return_to" value={returnHref} />
+          <input
+            name="reg_no"
+            type="number"
+            min={1}
+            step={1}
+            defaultValue={m.reg_no || ""}
+            placeholder="Reg #"
+            className="p-1.5 text-xs border rounded-lg bg-background font-mono"
+          />
+          <input
+            name="full_name"
+            defaultValue={m.full_name}
+            required
+            placeholder="Full Name"
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          />
+          <input
+            name="father_husband_name"
+            defaultValue={m.father_husband_name || ""}
+            placeholder="Father / Husband Name"
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          />
+          <input
+            name="cnic"
+            defaultValue={m.cnic || ""}
+            placeholder="CNIC"
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          />
+          <select
+            name="gender"
+            defaultValue={m.gender || "Male"}
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          >
+            <option value="Male">Male</option>
+            <option value="Female">Female</option>
+          </select>
+          <select
+            name="status"
+            defaultValue={m.status === "inactive" ? "inactive" : "active"}
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          >
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </select>
+          <input
+            name="phone"
+            defaultValue={m.phone}
+            required
+            placeholder="Phone"
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          />
+          <input
+            name="emergency_contact"
+            defaultValue={m.emergency_contact || ""}
+            placeholder="Emergency Contact"
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          />
+          <input
+            name="address"
+            defaultValue={m.address || ""}
+            placeholder="Address"
+            className="p-1.5 text-xs border rounded-lg bg-background sm:col-span-2"
+          />
+          <select
+            name="plan_id"
+            defaultValue={m.plan_id || ""}
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          >
+            <option value="">Custom Plan</option>
+            {plans?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {formatPlanOption(p)}
+              </option>
+            ))}
+          </select>
+          <input
+            name="expiry_date"
+            type="date"
+            defaultValue={expStr || todayStr}
+            required
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          />
+          <input
+            name="due_amount"
+            type="number"
+            defaultValue={dueAmt}
+            placeholder="Due Rs"
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          />
+          <div className="flex gap-2 sm:col-span-3">
+            <SubmitButton
+              pendingText="Saving..."
+              className="px-3 py-1.5 text-xs font-semibold bg-emerald-500 text-zinc-950 rounded-lg"
+            >
+              Save Changes
+            </SubmitButton>
+            <a
+              href={returnHref}
+              className="px-3 py-1.5 text-xs border rounded-lg hover:bg-muted"
+            >
+              Cancel
+            </a>
+          </div>
+        </form>
+      </td>
+    </tr>
+  );
+
   return (
     <div className="w-full max-w-6xl mx-auto space-y-6 py-2">
       {errorMessage && (
@@ -913,11 +1355,15 @@ export default async function ProtectedDashboard({
         </div>
       )}
 
-      {/* 1-Click Welcome Message + Gym Rules Banner right after registering a member */}
+      {/* 1-Click Welcome Message + Gym Rules Banner right after registering an active member */}
       {welcomeName && welcomePhone && (
         <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/15 backdrop-blur-md flex flex-wrap justify-between items-center gap-3">
           <div className="text-sm text-emerald-300">
-            <strong>{welcomeName}</strong> registered successfully! Send the{" "}
+            <strong>
+              {welcomeReg ? `#${welcomeReg} ` : ""}
+              {welcomeName}
+            </strong>{" "}
+            registered successfully! Send the{" "}
             <strong>Welcome Message & Important Notes</strong> on WhatsApp:
           </div>
           <div className="flex items-center gap-2">
@@ -927,7 +1373,8 @@ export default async function ProtectedDashboard({
                   String(gym.name || "Burn Lab Gym"),
                   welcomeName,
                   welcomeJoin || todayStr,
-                  welcomeExpiry || todayStr
+                  welcomeExpiry || todayStr,
+                  welcomeReg
                 )
               )}`}
               target="_blank"
@@ -1112,7 +1559,7 @@ export default async function ProtectedDashboard({
             ].map((tab) => (
               <a
                 key={tab.id}
-                href={`/protected?period=${tab.id}&filter=${filter}&q=${encodeURIComponent(q)}&invQ=${encodeURIComponent(invQ)}`}
+                href={buildFilterHref({ period: tab.id, month: "", from: "", to: "" })}
                 className={`px-3 py-1.5 rounded-lg border font-semibold transition-all ${
                   activePeriodMode === tab.id
                     ? "bg-gradient-to-r from-emerald-500 to-teal-500 text-zinc-950 border-transparent shadow-md shadow-emerald-500/20"
@@ -1135,6 +1582,7 @@ export default async function ProtectedDashboard({
             <input type="hidden" name="filter" value={filter} />
             <input type="hidden" name="q" value={q} />
             <input type="hidden" name="invQ" value={invQ} />
+            <input type="hidden" name="inactQ" value={inactQ} />
 
             <label className="text-xs font-medium text-muted-foreground">
               Calendar:
@@ -1148,11 +1596,11 @@ export default async function ProtectedDashboard({
             />
 
             <a
-              href={`/protected?period=${period}&filter=${filter}&q=${encodeURIComponent(q)}&invQ=${encodeURIComponent(invQ)}${
+              href={buildFilterHref(
                 from
-                  ? `&month=${from.slice(0, 7)}`
-                  : `&from=${todayStr}&to=${todayStr}`
-              }`}
+                  ? { month: from.slice(0, 7), from: "", to: "" }
+                  : { from: todayStr, to: todayStr, month: "" }
+              )}
               className="px-2.5 py-1.5 text-xs border rounded-lg bg-background/60 hover:bg-muted"
             >
               {from ? "Month View" : "Exact Date"}
@@ -1230,7 +1678,7 @@ export default async function ProtectedDashboard({
         </div>
 
         <a
-          href={`/protected?period=${period}&filter=joined_period${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+          href={buildFilterHref({ filter: "joined_period" })}
           className="p-4 border border-t-2 border-t-blue-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 hover:border-blue-500/60 transition-all"
         >
           <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
@@ -1259,7 +1707,7 @@ export default async function ProtectedDashboard({
             </div>
 
             <a
-              href={`/protected?period=${period}&filter=dues${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+              href={buildFilterHref({ filter: "dues" })}
               className="p-4 border border-t-2 border-t-amber-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 hover:border-amber-500/60 transition-all"
             >
               <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
@@ -1314,42 +1762,87 @@ export default async function ProtectedDashboard({
             </span>
             <h2 className="text-base font-bold">Membership Plans</h2>
           </div>
-          <form action={addPlan} className="space-y-3">
+          <form action={addPlan} className="space-y-2.5">
             <input type="hidden" name="gym_id" value={gymId} />
             <div>
               <label className="block text-[11px] text-muted-foreground mb-1">
-                Package Name
+                Package Name *
               </label>
               <input
                 name="name"
                 required
-                placeholder="e.g. Monthly Cardio + Weights"
+                placeholder="e.g. Standard Monthly, Gold"
                 className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
+            </div>
+            <div>
+              <label className="block text-[11px] text-muted-foreground mb-1">
+                Plan Option / Type *
+              </label>
+              <select
+                name="plan_type"
+                defaultValue="Without Cardio"
+                className="w-full p-2 border rounded-lg bg-background/80 text-sm"
+              >
+                {PLAN_TYPES.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Duration (Days)
+                  Duration (Days) *
                 </label>
                 <input
                   name="duration_days"
                   type="number"
+                  min={1}
                   defaultValue={30}
                   required
-                  placeholder="30"
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Fee (Rs.)
+                  Gym / Plan Fee (Rs.) *
                 </label>
                 <input
                   name="price"
                   type="number"
+                  min={0}
                   required
                   placeholder="3000"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  PT Class Fee (Rs.)
+                </label>
+                <input
+                  name="pt_fee"
+                  type="number"
+                  min={0}
+                  defaultValue={0}
+                  placeholder="0"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Registration Fee (Rs.)
+                </label>
+                <input
+                  name="registration_fee"
+                  type="number"
+                  min={0}
+                  defaultValue={0}
+                  placeholder="0"
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
@@ -1367,20 +1860,34 @@ export default async function ProtectedDashboard({
               <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Active Plans ({plans.length})
               </p>
-              <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
                 {plans.map((p) => (
                   <div
                     key={p.id}
-                    className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-lg bg-background/60 border"
+                    className="flex items-start justify-between text-xs px-2.5 py-2 rounded-lg bg-background/60 border gap-2"
                   >
-                    <span className="truncate font-medium">
-                      {p.name}{" "}
-                      <span className="text-muted-foreground">
-                        ({p.duration_days}d • Rs. {Number(p.price).toLocaleString()})
-                      </span>
-                    </span>
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">
+                        {p.name}{" "}
+                        {p.plan_type && (
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 ml-1">
+                            {p.plan_type}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        {p.duration_days}d • Fee: Rs.{" "}
+                        {Number(p.price || 0).toLocaleString()}
+                        {Number(p.pt_fee || 0) > 0
+                          ? ` • PT: Rs. ${Number(p.pt_fee).toLocaleString()}`
+                          : ""}
+                        {Number(p.registration_fee || 0) > 0
+                          ? ` • Reg: Rs. ${Number(p.registration_fee).toLocaleString()}`
+                          : ""}
+                      </div>
+                    </div>
                     {isOwner && (
-                      <form action={deletePlan} className="inline ml-2 shrink-0">
+                      <form action={deletePlan} className="inline shrink-0">
                         <input type="hidden" name="plan_id" value={p.id} />
                         <SubmitButton
                           pendingText="..."
@@ -1397,16 +1904,50 @@ export default async function ProtectedDashboard({
           )}
         </div>
 
-        {/* 2. Register Member + Full Profile Details */}
+        {/* 2. Register Member + Old Inactive Entry + Reg # */}
         <div className="p-5 border border-emerald-500/30 bg-card/80 backdrop-blur-md rounded-xl shadow-md space-y-3.5">
-          <div className="flex items-center gap-2">
-            <span className="h-6 w-6 rounded-md bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xs font-bold">
-              2
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="h-6 w-6 rounded-md bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xs font-bold">
+                2
+              </span>
+              <h2 className="text-base font-bold">Register Member & Fee</h2>
+            </div>
+            <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+              Next Auto: #{nextRegNo}
             </span>
-            <h2 className="text-base font-bold">Register Member & Fee</h2>
           </div>
           <form action={addMember} className="space-y-2.5">
             <input type="hidden" name="gym_id" value={gymId} />
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Registration # (Auto if blank)
+                </label>
+                <input
+                  name="reg_no"
+                  type="number"
+                  min={1}
+                  step={1}
+                  placeholder={`Auto (${nextRegNo})`}
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Account Status *
+                </label>
+                <select
+                  name="account_status"
+                  defaultValue="active"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-xs font-medium"
+                >
+                  <option value="active">Active (New + Invoice)</option>
+                  <option value="inactive">Inactive (Old Member — No Invoice)</option>
+                </select>
+              </div>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
@@ -1473,6 +2014,46 @@ export default async function ProtectedDashboard({
               </div>
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
+                  Expiry Date (Optional)
+                </label>
+                <input
+                  name="expiry_date"
+                  type="date"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Mobile / WhatsApp Number *
+                </label>
+                <div className="flex gap-2">
+                  <select
+                    name="country_code"
+                    defaultValue="92"
+                    className="p-2 border rounded-lg bg-background/80 text-xs font-medium w-[108px] shrink-0"
+                  >
+                    {COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    name="phone"
+                    required
+                    placeholder="300 1234567"
+                    className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
                   Emergency Contact
                 </label>
                 <input
@@ -1481,28 +2062,13 @@ export default async function ProtectedDashboard({
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-muted-foreground mb-1">
-                Mobile / WhatsApp Number *
-              </label>
-              <div className="flex gap-2">
-                <select
-                  name="country_code"
-                  defaultValue="92"
-                  className="p-2 border rounded-lg bg-background/80 text-xs font-medium w-[108px] shrink-0"
-                >
-                  {COUNTRY_CODES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Address
+                </label>
                 <input
-                  name="phone"
-                  required
-                  placeholder="300 1234567"
+                  name="address"
+                  placeholder="House #, Block, City"
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
@@ -1510,46 +2076,37 @@ export default async function ProtectedDashboard({
 
             <div>
               <label className="block text-[11px] text-muted-foreground mb-1">
-                Address
+                Membership Plan (Auto-fills Gym, PT & Reg fees when blank)
               </label>
-              <input
-                name="address"
-                placeholder="House #, Block, Society / City"
-                className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-              />
+              <select
+                name="plan_id"
+                className="w-full p-2 border rounded-lg bg-background/80 text-xs"
+              >
+                <option value="">Custom (type fees below)</option>
+                {plans?.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {formatPlanOption(p)}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Plan
-                </label>
-                <select
-                  name="plan_id"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-xs"
-                >
-                  <option value="">Custom</option>
-                  {plans?.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.price})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  Admission (Rs)
+                  Reg / Admission Fee (Rs)
                 </label>
                 <input
                   name="admission_fee"
                   type="number"
-                  placeholder="0"
+                  min={0}
+                  placeholder="Auto (Plan Reg)"
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Admission Status
+                  Reg Fee Status
                 </label>
                 <select
                   name="admission_status"
@@ -1562,33 +2119,51 @@ export default async function ProtectedDashboard({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Plan Fee Paid (Rs)
+                  Plan Fee Paid
                 </label>
                 <input
                   name="fee_paid"
                   type="number"
-                  placeholder="Auto (Full Plan)"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  min={0}
+                  placeholder="Auto"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Plan Fee Due (Rs)
+                  PT Class Fee
+                </label>
+                <input
+                  name="pt_fee"
+                  type="number"
+                  min={0}
+                  placeholder="Auto"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Fee Due (Rs)
                 </label>
                 <input
                   name="due_amount"
                   type="number"
+                  min={0}
                   placeholder="Auto (0)"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
             </div>
 
+            <p className="text-[10px] text-muted-foreground leading-snug">
+              Tip: Selecting <strong>Inactive (Old Member)</strong> saves the record directly in the Inactive section with no invoice generated.
+            </p>
+
             <SubmitButton
-              pendingText="Registering..."
+              pendingText="Saving Member..."
               className="w-full py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 text-zinc-950 rounded-lg text-sm font-bold shadow-lg shadow-emerald-500/20 hover:opacity-95 transition-opacity"
             >
               + Register Member
@@ -1681,7 +2256,7 @@ export default async function ProtectedDashboard({
             </h2>
             <div className="flex flex-wrap gap-1.5 text-xs ml-1">
               <a
-                href={`/protected?period=${period}&filter=all&invQ=${encodeURIComponent(invQ)}${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+                href={buildFilterHref({ filter: "all" })}
                 className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
                   filter === "all"
                     ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
@@ -1691,7 +2266,7 @@ export default async function ProtectedDashboard({
                 Active ({activeCount})
               </a>
               <a
-                href={`/protected?period=${period}&filter=paid_period&invQ=${encodeURIComponent(invQ)}${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+                href={buildFilterHref({ filter: "paid_period" })}
                 className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
                   filter === "paid_period"
                     ? "bg-teal-500 text-zinc-950 border-teal-500 font-semibold"
@@ -1701,7 +2276,7 @@ export default async function ProtectedDashboard({
                 Paid ({periodMembersList.length})
               </a>
               <a
-                href={`/protected?period=${period}&filter=joined_period&invQ=${encodeURIComponent(invQ)}${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+                href={buildFilterHref({ filter: "joined_period" })}
                 className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
                   filter === "joined_period"
                     ? "bg-blue-500 text-white border-blue-500"
@@ -1711,7 +2286,7 @@ export default async function ProtectedDashboard({
                 Joined ({newMembersInPeriod})
               </a>
               <a
-                href={`/protected?period=${period}&filter=dues&invQ=${encodeURIComponent(invQ)}${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+                href={buildFilterHref({ filter: "dues" })}
                 className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
                   filter === "dues"
                     ? "bg-amber-500 text-zinc-950 border-amber-500 font-semibold"
@@ -1721,7 +2296,7 @@ export default async function ProtectedDashboard({
                 Has Dues
               </a>
               <a
-                href={`/protected?period=${period}&filter=expiring&invQ=${encodeURIComponent(invQ)}${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+                href={buildFilterHref({ filter: "expiring" })}
                 className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
                   filter === "expiring"
                     ? "bg-amber-500 text-zinc-950 border-amber-500 font-semibold"
@@ -1737,13 +2312,14 @@ export default async function ProtectedDashboard({
             <input type="hidden" name="period" value={period} />
             <input type="hidden" name="filter" value={filter} />
             <input type="hidden" name="invQ" value={invQ} />
+            <input type="hidden" name="inactQ" value={inactQ} />
             {month && <input type="hidden" name="month" value={month} />}
             {from && <input type="hidden" name="from" value={from} />}
             {to && <input type="hidden" name="to" value={to} />}
             <input
               name="q"
               defaultValue={q}
-              placeholder="Search name, phone, CNIC..."
+              placeholder="Search Reg #, name, phone, CNIC..."
               className="px-3 py-1.5 text-sm border rounded-lg bg-background/80 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
             />
             <button
@@ -1759,6 +2335,7 @@ export default async function ProtectedDashboard({
           <table className="w-full text-sm text-left">
             <thead className="border-b bg-muted/20 text-xs uppercase text-muted-foreground">
               <tr>
+                <th className="p-3.5">Reg #</th>
                 <th className="p-3.5">Name / Profile</th>
                 <th className="p-3.5">Phone</th>
                 <th className="p-3.5">Plan</th>
@@ -1775,114 +2352,18 @@ export default async function ProtectedDashboard({
                   const isEditing = edit === m.id;
                   const joinStr = toDateStr(m.join_date, "");
                   const expStr = toDateStr(m.expiry_date, "");
-                  const isExpired = expStr < todayStr;
-                  const isExpiringInTwoDays = !isExpired && expStr <= twoDaysStr;
+                  const isInactive = isMemberInactive(m);
+                  const isExpiringInTwoDays = !isInactive && expStr <= twoDaysStr;
                   const dueAmt = Number(m.due_amount || 0);
                   const isCheckedIn = checkedInIds.has(m.id);
                   const waNumber = formatInternationalPhone(m.phone || "");
                   const planData = Array.isArray(m.plans) ? m.plans[0] : m.plans;
-                  const planDays = planData?.duration_days || 30;
-                  const planPrice = planData?.price || 0;
+                  const planDays = Number(planData?.duration_days || 30);
+                  const planRenewalAmount =
+                    Number(planData?.price || 0) + Number(planData?.pt_fee || 0);
 
                   if (isEditing) {
-                    return (
-                      <tr key={m.id} className="border-b bg-muted/30">
-                        <td colSpan={8} className="p-3">
-                          <form
-                            action={updateMember}
-                            className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center"
-                          >
-                            <input type="hidden" name="member_id" value={m.id} />
-                            <input
-                              name="full_name"
-                              defaultValue={m.full_name}
-                              required
-                              placeholder="Full Name"
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <input
-                              name="father_husband_name"
-                              defaultValue={m.father_husband_name || ""}
-                              placeholder="Father / Husband Name"
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <input
-                              name="cnic"
-                              defaultValue={m.cnic || ""}
-                              placeholder="CNIC"
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <select
-                              name="gender"
-                              defaultValue={m.gender || "Male"}
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            >
-                              <option value="Male">Male</option>
-                              <option value="Female">Female</option>
-                            </select>
-                            <input
-                              name="phone"
-                              defaultValue={m.phone}
-                              required
-                              placeholder="Phone"
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <input
-                              name="emergency_contact"
-                              defaultValue={m.emergency_contact || ""}
-                              placeholder="Emergency Contact"
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <input
-                              name="address"
-                              defaultValue={m.address || ""}
-                              placeholder="Address"
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <select
-                              name="plan_id"
-                              defaultValue={m.plan_id || ""}
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            >
-                              <option value="">Custom Plan</option>
-                              {plans?.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              name="expiry_date"
-                              type="date"
-                              defaultValue={expStr}
-                              required
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <input
-                              name="due_amount"
-                              type="number"
-                              defaultValue={dueAmt}
-                              placeholder="Due Rs"
-                              className="p-1.5 text-xs border rounded-lg bg-background"
-                            />
-                            <div className="flex gap-2 sm:col-span-2">
-                              <SubmitButton
-                                pendingText="Saving..."
-                                className="px-3 py-1.5 text-xs font-semibold bg-emerald-500 text-zinc-950 rounded-lg"
-                              >
-                                Save
-                              </SubmitButton>
-                              <a
-                                href={`/protected?period=${period}&filter=${filter}&q=${encodeURIComponent(q)}&invQ=${encodeURIComponent(invQ)}`}
-                                className="px-3 py-1.5 text-xs border rounded-lg hover:bg-muted"
-                              >
-                                Cancel
-                              </a>
-                            </div>
-                          </form>
-                        </td>
-                      </tr>
-                    );
+                    return renderEditRow(m, 9, expStr, dueAmt);
                   }
 
                   return (
@@ -1890,6 +2371,9 @@ export default async function ProtectedDashboard({
                       key={m.id}
                       className="border-b hover:bg-muted/20 transition-colors"
                     >
+                      <td className="p-3.5 font-mono text-xs font-bold text-emerald-400">
+                        {m.reg_no ? `#${m.reg_no}` : "—"}
+                      </td>
                       <td className="p-3.5">
                         <div className="flex items-center gap-2 flex-wrap font-semibold">
                           <span>{m.full_name}</span>
@@ -1911,7 +2395,9 @@ export default async function ProtectedDashboard({
                         </div>
                         {(m.father_husband_name || m.cnic || m.address) && (
                           <div className="text-[11px] text-muted-foreground mt-0.5 space-x-2">
-                            {m.father_husband_name && <span>S/O: {m.father_husband_name}</span>}
+                            {m.father_husband_name && (
+                              <span>S/O: {m.father_husband_name}</span>
+                            )}
                             {m.cnic && <span>• CNIC: {m.cnic}</span>}
                             {m.address && <span>• {m.address}</span>}
                           </div>
@@ -1925,11 +2411,18 @@ export default async function ProtectedDashboard({
                           </div>
                         )}
                       </td>
-                      <td className="p-3.5">{planData?.name || "Custom"}</td>
+                      <td className="p-3.5">
+                        <div>{planData?.name || "Custom"}</div>
+                        {planData?.plan_type && (
+                          <div className="text-[10px] text-muted-foreground">
+                            {planData.plan_type}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3.5 font-mono text-xs text-muted-foreground">
                         {joinStr}
                       </td>
-                      <td className="p-3.5 font-mono text-xs">{expStr}</td>
+                      <td className="p-3.5 font-mono text-xs">{expStr || "—"}</td>
                       <td className="p-3.5">
                         {dueAmt > 0 ? (
                           <div className="flex items-center gap-1.5">
@@ -1965,12 +2458,12 @@ export default async function ProtectedDashboard({
                       <td className="p-3.5">
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                            isExpired
+                            isInactive
                               ? "bg-rose-500/15 text-rose-400 border border-rose-500/25"
                               : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
                           }`}
                         >
-                          {isExpired ? "Blocked (Expired)" : "Allowed"}
+                          {isInactive ? "Blocked" : "Allowed"}
                         </span>
                       </td>
                       <td className="p-3.5 flex flex-wrap items-center gap-2">
@@ -1993,6 +2486,11 @@ export default async function ProtectedDashboard({
                             />
                             <input
                               type="hidden"
+                              name="member_status"
+                              value={m.status || "active"}
+                            />
+                            <input
+                              type="hidden"
                               name="expiry_date"
                               value={expStr}
                             />
@@ -2004,7 +2502,7 @@ export default async function ProtectedDashboard({
                             <SubmitButton
                               pendingText="..."
                               className={`px-2.5 py-1 text-xs font-medium border rounded-lg ${
-                                isExpired
+                                isInactive
                                   ? "border-rose-500/40 text-rose-400 hover:bg-rose-500/10"
                                   : "hover:bg-muted"
                               }`}
@@ -2030,7 +2528,7 @@ export default async function ProtectedDashboard({
                           <input
                             type="hidden"
                             name="amount"
-                            value={planPrice}
+                            value={planRenewalAmount}
                           />
                           <SubmitButton
                             pendingText="Renewing..."
@@ -2046,7 +2544,8 @@ export default async function ProtectedDashboard({
                               String(gym.name || "Burn Lab Gym"),
                               m.full_name,
                               joinStr,
-                              expStr
+                              expStr,
+                              m.reg_no
                             )
                           )}`}
                           target="_blank"
@@ -2058,7 +2557,7 @@ export default async function ProtectedDashboard({
 
                         <a
                           href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
-                            isExpired
+                            isInactive
                               ? `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} expired on ${expStr}.${
                                   dueAmt > 0
                                     ? ` Pending balance due: Rs. ${dueAmt}.`
@@ -2084,9 +2583,7 @@ export default async function ProtectedDashboard({
                         </a>
 
                         <a
-                          href={`/protected?period=${period}&filter=${filter}&q=${encodeURIComponent(
-                            q
-                          )}&invQ=${encodeURIComponent(invQ)}&edit=${m.id}`}
+                          href={buildFilterHref({ edit: m.id })}
                           className="text-xs text-muted-foreground hover:text-foreground underline"
                         >
                           Edit
@@ -2114,7 +2611,7 @@ export default async function ProtectedDashboard({
               ) : (
                 <tr>
                   <td
-                    colSpan={8}
+                    colSpan={9}
                     className="p-6 text-center text-muted-foreground"
                   >
                     No matching members found.
@@ -2126,15 +2623,15 @@ export default async function ProtectedDashboard({
         </div>
       </div>
 
-      {/* 5. Dedicated Inactive / Expired Members Section */}
+      {/* 5. Dedicated Inactive / Old / Expired Members Section */}
       <div className="border border-rose-500/25 bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
         <div className="p-4 border-b border-rose-500/20 bg-rose-500/5 flex flex-wrap justify-between items-center gap-3">
           <div className="space-y-0.5">
             <h2 className="font-bold text-base text-rose-400">
-              Inactive / Expired Members ({inactiveCount})
+              Inactive / Old & Expired Members ({inactiveCount})
             </h2>
             <p className="text-xs text-muted-foreground">
-              Members whose plan period has ended. Renewing charges only the monthly plan fee (no admission fee).
+              Click <strong>Activate</strong> to continue or change the plan, edit the monthly/PT fee (increase or decrease), and optionally charge a registration fee (defaults to Rs. 0).
             </p>
           </div>
           <form method="GET" action="/protected" className="flex gap-2">
@@ -2148,7 +2645,7 @@ export default async function ProtectedDashboard({
             <input
               name="inactQ"
               defaultValue={inactQ}
-              placeholder="Search inactive..."
+              placeholder="Search Reg #, name, phone..."
               className="px-3 py-1.5 text-xs border rounded-lg bg-background/80 focus:outline-none focus:ring-2 focus:ring-rose-500/40"
             />
             <button
@@ -2164,10 +2661,11 @@ export default async function ProtectedDashboard({
           <table className="w-full text-sm text-left">
             <thead className="border-b bg-muted/20 text-xs uppercase text-muted-foreground">
               <tr>
-                <th className="p-3.5">Name</th>
+                <th className="p-3.5">Reg #</th>
+                <th className="p-3.5">Name / Profile</th>
                 <th className="p-3.5">Phone</th>
                 <th className="p-3.5">Last Plan</th>
-                <th className="p-3.5">Expired On</th>
+                <th className="p-3.5">Status / Expired</th>
                 <th className="p-3.5">Dues</th>
                 <th className="p-3.5">Actions</th>
               </tr>
@@ -2176,27 +2674,208 @@ export default async function ProtectedDashboard({
               {filteredInactiveMembers.length > 0 ? (
                 filteredInactiveMembers.map((m) => {
                   const expStr = toDateStr(m.expiry_date, "");
-                  const daysExpired = daysSince(expStr);
+                  const isManualInactive = m.status === "inactive";
+                  const daysExpired = expStr && expStr < todayStr ? daysSince(expStr) : 0;
                   const dueAmt = Number(m.due_amount || 0);
                   const waNumber = formatInternationalPhone(m.phone || "");
                   const planData = Array.isArray(m.plans) ? m.plans[0] : m.plans;
-                  const planDays = planData?.duration_days || 30;
-                  const planPrice = planData?.price || 0;
+                  const isActivating = activate === m.id;
+                  const isEditing = edit === m.id;
+
+                  if (isEditing) {
+                    return renderEditRow(m, 7, expStr, dueAmt);
+                  }
+
+                  if (isActivating) {
+                    return (
+                      <tr key={m.id} className="border-b bg-emerald-500/5">
+                        <td colSpan={7} className="p-4">
+                          <form action={activateMember} className="space-y-3">
+                            <input type="hidden" name="gym_id" value={gymId} />
+                            <input type="hidden" name="member_id" value={m.id} />
+                            <input type="hidden" name="return_to" value={returnHref} />
+
+                            <div className="flex flex-wrap justify-between items-center gap-2">
+                              <div className="text-xs font-semibold text-emerald-400">
+                                Activate Member:{" "}
+                                <span className="text-foreground font-bold">
+                                  {m.reg_no ? `#${m.reg_no} ` : ""}
+                                  {m.full_name}
+                                </span>
+                                {planData?.name && (
+                                  <span className="text-muted-foreground font-normal ml-2">
+                                    (Old Plan: {planData.name}
+                                    {planData.plan_type ? ` • ${planData.plan_type}` : ""})
+                                  </span>
+                                )}
+                              </div>
+                              {dueAmt > 0 && (
+                                <span className="text-[11px] text-amber-400 font-medium">
+                                  Existing Due: Rs. {dueAmt.toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div className="sm:col-span-2">
+                                <label className="block text-[11px] text-muted-foreground mb-1">
+                                  Plan (Keep old or select new)
+                                </label>
+                                <select
+                                  name="plan_id"
+                                  defaultValue={m.plan_id || ""}
+                                  className="w-full p-2 text-xs border rounded-lg bg-background"
+                                >
+                                  <option value="">Custom Plan (type fee below)</option>
+                                  {plans?.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {formatPlanOption(p)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-muted-foreground mb-1">
+                                  Activation / Start Date *
+                                </label>
+                                <input
+                                  name="start_date"
+                                  type="date"
+                                  defaultValue={todayStr}
+                                  required
+                                  className="w-full p-2 text-xs border rounded-lg bg-background"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                              <div>
+                                <label className="block text-[11px] text-muted-foreground mb-1">
+                                  Duration Override (Days)
+                                </label>
+                                <input
+                                  name="duration_days"
+                                  type="number"
+                                  min={1}
+                                  placeholder={`Auto (${planData?.duration_days || 30}d)`}
+                                  className="w-full p-2 text-xs border rounded-lg bg-background"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-muted-foreground mb-1">
+                                  Plan Fee (Increase / Decrease)
+                                </label>
+                                <input
+                                  name="plan_fee_paid"
+                                  type="number"
+                                  min={0}
+                                  placeholder={`Auto (${Number(planData?.price || 0)})`}
+                                  className="w-full p-2 text-xs border rounded-lg bg-background"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-muted-foreground mb-1">
+                                  PT Class Fee (Rs)
+                                </label>
+                                <input
+                                  name="pt_fee_paid"
+                                  type="number"
+                                  min={0}
+                                  placeholder={`Auto (${Number(planData?.pt_fee || 0)})`}
+                                  className="w-full p-2 text-xs border rounded-lg bg-background"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-emerald-400 font-medium mb-1">
+                                  Registration Fee (Rs)
+                                </label>
+                                <input
+                                  name="reg_fee"
+                                  type="number"
+                                  min={0}
+                                  defaultValue={0}
+                                  className="w-full p-2 text-xs border border-emerald-500/40 rounded-lg bg-background"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-muted-foreground mb-1">
+                                  New Due Added (Rs)
+                                </label>
+                                <input
+                                  name="new_due_amount"
+                                  type="number"
+                                  min={0}
+                                  defaultValue={0}
+                                  className="w-full p-2 text-xs border rounded-lg bg-background"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <p className="text-[11px] text-muted-foreground">
+                                Leave Plan Fee / PT Fee blank to charge the selected plan&apos;s rate, or type any lower/higher amount cleanly.
+                              </p>
+                              <div className="flex gap-2">
+                                <SubmitButton
+                                  pendingText="Activating..."
+                                  className="px-4 py-1.5 text-xs font-bold bg-emerald-500 text-zinc-950 rounded-lg hover:opacity-95"
+                                >
+                                  Confirm Activation & Invoice
+                                </SubmitButton>
+                                <a
+                                  href={returnHref}
+                                  className="px-3 py-1.5 text-xs border rounded-lg hover:bg-muted"
+                                >
+                                  Cancel
+                                </a>
+                              </div>
+                            </div>
+                          </form>
+                        </td>
+                      </tr>
+                    );
+                  }
 
                   return (
                     <tr
                       key={m.id}
                       className="border-b hover:bg-rose-500/5 transition-colors"
                     >
-                      <td className="p-3.5 font-semibold">{m.full_name}</td>
+                      <td className="p-3.5 font-mono text-xs font-bold text-rose-400">
+                        {m.reg_no ? `#${m.reg_no}` : "—"}
+                      </td>
+                      <td className="p-3.5">
+                        <div className="font-semibold">{m.full_name}</div>
+                        {(m.father_husband_name || m.cnic) && (
+                          <div className="text-[11px] text-muted-foreground">
+                            {m.father_husband_name && (
+                              <span>S/O: {m.father_husband_name}</span>
+                            )}
+                            {m.cnic && (
+                              <span>
+                                {m.father_husband_name ? " • " : ""}CNIC: {m.cnic}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3.5 text-muted-foreground">{m.phone}</td>
-                      <td className="p-3.5">{planData?.name || "Custom"}</td>
+                      <td className="p-3.5">
+                        <div>{planData?.name || "Custom"}</div>
+                        {planData?.plan_type && (
+                          <div className="text-[10px] text-muted-foreground">
+                            {planData.plan_type}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3.5">
                         <div className="font-mono text-xs text-rose-400">
-                          {expStr}
+                          {expStr || "—"}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          {daysExpired} {daysExpired === 1 ? "day" : "days"} ago
+                          {isManualInactive
+                            ? "Old / Manual Inactive"
+                            : `${daysExpired} ${daysExpired === 1 ? "day" : "days"} ago`}
                         </div>
                       </td>
                       <td className="p-3.5">
@@ -2232,39 +2911,22 @@ export default async function ProtectedDashboard({
                         )}
                       </td>
                       <td className="p-3.5 flex flex-wrap items-center gap-2">
-                        <form action={renewMember} className="inline">
-                          <input type="hidden" name="gym_id" value={gymId} />
-                          <input
-                            type="hidden"
-                            name="member_id"
-                            value={m.id}
-                          />
-                          <input
-                            type="hidden"
-                            name="current_expiry"
-                            value={expStr}
-                          />
-                          <input type="hidden" name="days" value={planDays} />
-                          <input
-                            type="hidden"
-                            name="amount"
-                            value={planPrice}
-                          />
-                          <SubmitButton
-                            pendingText="Renewing..."
-                            className="px-2.5 py-1 text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg hover:bg-emerald-500/30"
-                          >
-                            Reactivate ({planDays}d)
-                          </SubmitButton>
-                        </form>
+                        <a
+                          href={buildFilterHref({ activate: m.id, edit: "" })}
+                          className="px-3 py-1 text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg hover:bg-emerald-500/30"
+                        >
+                          Activate
+                        </a>
 
                         <a
                           href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
-                            `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} expired on ${expStr}.${
+                            `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} is currently inactive${
+                              expStr ? ` (last valid: ${expStr})` : ""
+                            }.${
                               dueAmt > 0
                                 ? ` Pending balance due: Rs. ${dueAmt}.`
                                 : ""
-                            } Please visit reception to renew your plan.`
+                            } Please visit reception to reactivate your plan.`
                           )}`}
                           target="_blank"
                           rel="noreferrer"
@@ -2274,9 +2936,7 @@ export default async function ProtectedDashboard({
                         </a>
 
                         <a
-                          href={`/protected?period=${period}&filter=${filter}&q=${encodeURIComponent(
-                            q
-                          )}&invQ=${encodeURIComponent(invQ)}&edit=${m.id}`}
+                          href={buildFilterHref({ edit: m.id, activate: "" })}
                           className="text-xs text-muted-foreground hover:text-foreground underline"
                         >
                           Edit
@@ -2304,7 +2964,7 @@ export default async function ProtectedDashboard({
               ) : (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="p-6 text-center text-muted-foreground"
                   >
                     No inactive members right now.
@@ -2328,13 +2988,14 @@ export default async function ProtectedDashboard({
               <input type="hidden" name="period" value={period} />
               <input type="hidden" name="filter" value={filter} />
               <input type="hidden" name="q" value={q} />
+              <input type="hidden" name="inactQ" value={inactQ} />
               {month && <input type="hidden" name="month" value={month} />}
               {from && <input type="hidden" name="from" value={from} />}
               {to && <input type="hidden" name="to" value={to} />}
               <input
                 name="invQ"
                 defaultValue={invQ}
-                placeholder="Search INV- or member..."
+                placeholder="INV-, Reg #, or member..."
                 className="px-2.5 py-1 text-xs border rounded-lg bg-background/80 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
               <button
@@ -2345,7 +3006,7 @@ export default async function ProtectedDashboard({
               </button>
               {invQ && (
                 <a
-                  href={`/protected?period=${period}&filter=${filter}&q=${encodeURIComponent(q)}${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+                  href={buildFilterHref({ invQ: "" })}
                   className="px-2 py-1 text-xs border rounded-lg hover:bg-muted text-muted-foreground"
                 >
                   ×
@@ -2366,9 +3027,14 @@ export default async function ProtectedDashboard({
               <tbody>
                 {filteredInvoices.length > 0 ? (
                   filteredInvoices.map((p) => {
-                    const memberData = p.member_id ? membersById.get(p.member_id) : undefined;
+                    const memberData = p.member_id
+                      ? membersById.get(p.member_id)
+                      : undefined;
                     const invoiceNo = `INV-${String(p.id).slice(0, 6).toUpperCase()}`;
                     const displayDate = toDateStr(p.paid_on || p.created_at);
+                    const memberRegNo = memberData?.reg_no
+                      ? String(memberData.reg_no)
+                      : "";
                     return (
                       <tr
                         key={p.id}
@@ -2384,6 +3050,11 @@ export default async function ProtectedDashboard({
                         </td>
                         <td className="p-3.5">
                           <div className="font-semibold">
+                            {memberRegNo && (
+                              <span className="font-mono text-xs text-emerald-400 mr-1.5">
+                                #{memberRegNo}
+                              </span>
+                            )}
                             {String(memberData?.full_name || "Member")}
                           </div>
                           <div className="text-[11px] text-muted-foreground">
@@ -2399,6 +3070,7 @@ export default async function ProtectedDashboard({
                             gymName={String(gym.name || "")}
                             gymPhone={String(gym.phone || "")}
                             gymAddress={String(gym.address || "")}
+                            memberRegNo={memberRegNo}
                             memberName={String(memberData?.full_name || "Member")}
                             memberPhone={String(memberData?.phone || "")}
                             amount={Number(p.amount || 0)}
