@@ -8,6 +8,7 @@ interface InvoiceButtonProps {
   gymName: string;
   gymPhone?: string;
   gymAddress?: string;
+  memberRegNo?: string;
   memberName: string;
   memberPhone?: string;
   amount: number;
@@ -30,6 +31,7 @@ export function InvoiceButton({
   gymName,
   gymPhone,
   gymAddress,
+  memberRegNo,
   memberName,
   memberPhone,
   amount,
@@ -54,6 +56,7 @@ export function InvoiceButton({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
+  const cleanRegNo = (memberRegNo || "").trim();
   const waPhone = formatWaPhone(memberPhone);
 
   const waLines = [
@@ -63,6 +66,7 @@ export function InvoiceButton({
     `------------------------`,
     `Receipt No: ${invoiceNo}`,
     `Date: ${paidOn}`,
+    cleanRegNo ? `Reg #: ${cleanRegNo}` : "",
     `Member: ${memberName.trim()}`,
     `Details: ${notes.trim()}`,
     `*Amount Paid: Rs. ${amount.toLocaleString()}*`,
@@ -125,6 +129,7 @@ export function InvoiceButton({
           <div class="line"></div>
           <div class="row"><span>Receipt No:</span><span class="bold">${invoiceNo}</span></div>
           <div class="row"><span>Date:</span><span>${paidOn}</span></div>
+          ${cleanRegNo ? `<div class="row"><span>Reg #:</span><span class="bold">${cleanRegNo}</span></div>` : ""}
           <div class="row"><span>Member:</span><span class="bold">${memberName}</span></div>
           ${memberPhone ? `<div class="row"><span>Phone:</span><span>${memberPhone}</span></div>` : ""}
           <div class="line"></div>
@@ -159,10 +164,12 @@ export function InvoiceButton({
 
   const handleCopyReceiptImage = async () => {
     try {
+      const hasRegNo = Boolean(cleanRegNo);
+      const extraH = hasRegNo ? 28 : 0;
       const canvas = document.createElement("canvas");
       const scale = 2;
       const width = 400;
-      const height = 620;
+      const height = 620 + extraH;
       canvas.width = width * scale;
       canvas.height = height * scale;
       const ctx = canvas.getContext("2d");
@@ -227,48 +234,51 @@ export function InvoiceButton({
 
       drawRow("Receipt No", invoiceNo, 132, true);
       drawRow("Date", paidOn, 160);
-      drawRow("Member", memberName, 188, true);
-      drawRow("Details", notes.slice(0, 34), 216);
+      if (hasRegNo) {
+        drawRow("Reg #", cleanRegNo, 188, true);
+      }
+      drawRow("Member", memberName, 188 + extraH, true);
+      drawRow("Details", notes.slice(0, 34), 216 + extraH);
 
       ctx.fillStyle = "#ecfdf5";
-      ctx.fillRect(24, 240 + yOffset, width - 48, 52);
+      ctx.fillRect(24, 240 + extraH + yOffset, width - 48, 52);
       ctx.textAlign = "left";
       ctx.fillStyle = "#065f46";
       ctx.font = "bold 14px sans-serif";
-      ctx.fillText("AMOUNT PAID", 38, 271 + yOffset);
+      ctx.fillText("AMOUNT PAID", 38, 271 + extraH + yOffset);
 
       ctx.textAlign = "right";
       ctx.fillStyle = "#059669";
       ctx.font = "bold 20px sans-serif";
-      ctx.fillText(`Rs. ${amount.toLocaleString()}`, width - 38, 273 + yOffset);
+      ctx.fillText(`Rs. ${amount.toLocaleString()}`, width - 38, 273 + extraH + yOffset);
 
       drawRow(
         "Remaining Balance",
         dueAmount > 0
           ? `Rs. ${dueAmount.toLocaleString()}`
           : "Rs. 0 (Paid in Full)",
-        320,
+        320 + extraH,
         true
       );
 
       ctx.fillStyle = "#f4f4f5";
-      ctx.fillRect(24, 344 + yOffset, width - 48, 162);
+      ctx.fillRect(24, 344 + extraH + yOffset, width - 48, 162);
       ctx.strokeStyle = "#e4e4e7";
-      ctx.strokeRect(24, 344 + yOffset, width - 48, 162);
+      ctx.strokeRect(24, 344 + extraH + yOffset, width - 48, 162);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#18181b";
       ctx.font = "bold 11px sans-serif";
-      ctx.fillText("IMPORTANT MEMBERSHIP POLICY", width / 2, 366 + yOffset);
+      ctx.fillText("IMPORTANT MEMBERSHIP POLICY", width / 2, 366 + extraH + yOffset);
 
       ctx.textAlign = "left";
       ctx.fillStyle = "#3f3f46";
       ctx.font = "10.5px sans-serif";
-      ctx.fillText("1. All Membership Fees Are Strictly Non-Refundable.", 36, 390 + yOffset);
-      ctx.fillText("2. Memberships Are Non-Transferable and Cannot Be", 36, 412 + yOffset);
-      ctx.fillText("   Transferred to Any Other Person.", 36, 427 + yOffset);
-      ctx.fillText("3. No Membership Adjustments, Extensions, or Fee", 36, 449 + yOffset);
-      ctx.fillText("   Adjustments Will Be Allowed.", 36, 464 + yOffset);
+      ctx.fillText("1. All Membership Fees Are Strictly Non-Refundable.", 36, 390 + extraH + yOffset);
+      ctx.fillText("2. Memberships Are Non-Transferable and Cannot Be", 36, 412 + extraH + yOffset);
+      ctx.fillText("   Transferred to Any Other Person.", 36, 427 + extraH + yOffset);
+      ctx.fillText("3. No Membership Adjustments, Extensions, or Fee", 36, 449 + extraH + yOffset);
+      ctx.fillText("   Adjustments Will Be Allowed.", 36, 464 + extraH + yOffset);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#71717a";
@@ -276,7 +286,7 @@ export function InvoiceButton({
       ctx.fillText(
         `Official Gym Payment Receipt • ${gymName}`,
         width / 2,
-        534 + yOffset
+        534 + extraH + yOffset
       );
 
       canvas.toBlob(async (blob) => {
@@ -365,6 +375,12 @@ export function InvoiceButton({
                   <span>Date:</span>
                   <span>{paidOn}</span>
                 </div>
+                {cleanRegNo && (
+                  <div className="flex justify-between">
+                    <span>Reg #:</span>
+                    <span className="font-bold">{cleanRegNo}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>Member:</span>
                   <span className="font-bold">{memberName}</span>
