@@ -1,5 +1,6 @@
 import { SubmitButton } from "@/components/submit-button";
 import { InvoiceButton } from "@/components/invoice-button";
+import { TrainerShiftFields } from "@/components/trainer-shift-fields";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
@@ -19,12 +20,17 @@ const COUNTRY_CODES = [
 ];
 
 const PLAN_TYPES = [
-  { value: "Without Cardio", label: "Gym Fee (Without Cardio)" },
   { value: "With Cardio", label: "Gym Fee (With Cardio)" },
-  { value: "Personal Training Class", label: "Personal Training Class" },
-  { value: "Without Cardio + PT", label: "Without Cardio + PT Class" },
-  { value: "With Cardio + PT", label: "With Cardio + PT Class" },
+  { value: "Without Cardio", label: "Gym Fee (Without Cardio)" },
+  { value: "Personal Training", label: "Personal Training" },
 ];
+
+function normalizeShift(raw: string | null | undefined): "morning" | "evening" | "" {
+  const clean = (raw || "").trim().toLowerCase();
+  if (clean === "morning") return "morning";
+  if (clean === "evening") return "evening";
+  return "";
+}
 
 function formatInternationalPhone(rawPhone: string, countryCode = "92") {
   const digits = rawPhone.replace(/\D/g, "");
@@ -87,16 +93,47 @@ function formatPlanOption(p: {
   plan_type?: string | null;
   duration_days?: number | null;
   price?: number | null;
-  pt_fee?: number | null;
-  registration_fee?: number | null;
 }) {
-  const parts = [`${Number(p.duration_days || 30)}d`, `Fee: ${Number(p.price || 0).toLocaleString()}`];
-  if (Number(p.pt_fee || 0) > 0) parts.push(`PT: ${Number(p.pt_fee).toLocaleString()}`);
-  if (Number(p.registration_fee || 0) > 0) {
-    parts.push(`Reg: ${Number(p.registration_fee).toLocaleString()}`);
-  }
   const typeTag = p.plan_type ? ` • ${p.plan_type}` : "";
-  return `${p.name || "Plan"}${typeTag} (${parts.join(" | ")})`;
+  return `${p.name || "Plan"}${typeTag} (${Number(
+    p.duration_days || 30
+  )}d | Rs. ${Number(p.price || 0).toLocaleString()})`;
+}
+
+function getPaymentBadge(paymentType?: string | null, trainerShift?: string | null) {
+  if (paymentType === "class") {
+    return {
+      label: "CLASS • Morning",
+      className:
+        "bg-amber-500/15 text-amber-400 border border-amber-500/30",
+    };
+  }
+  if (paymentType === "pt") {
+    if (trainerShift === "morning") {
+      return {
+        label: "PT • Morning",
+        className:
+          "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30",
+      };
+    }
+    if (trainerShift === "evening") {
+      return {
+        label: "PT • Evening",
+        className:
+          "bg-indigo-500/15 text-indigo-400 border border-indigo-500/30",
+      };
+    }
+    return {
+      label: "PT",
+      className:
+        "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30",
+    };
+  }
+  return {
+    label: "GYM",
+    className:
+      "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20",
+  };
 }
 
 export default async function ProtectedDashboard({
@@ -378,25 +415,27 @@ export default async function ProtectedDashboard({
   ] = await Promise.all([
     supabase
       .from("plans")
-      .select("id, name, plan_type, duration_days, price, pt_fee, registration_fee")
+      .select("id, name, plan_type, duration_days, price")
       .eq("gym_id", gymId)
       .order("price"),
     supabase
       .from("members")
       .select(
-        "id, reg_no, status, full_name, father_husband_name, cnic, gender, phone, emergency_contact, address, plan_id, join_date, expiry_date, due_amount, plans(id, name, plan_type, duration_days, price, pt_fee, registration_fee)"
+        "id, reg_no, status, trainer_shift, class_enrolled, full_name, father_husband_name, cnic, gender, phone, emergency_contact, address, plan_id, join_date, expiry_date, due_amount, plans(id, name, plan_type, duration_days, price)"
       )
       .eq("gym_id", gymId)
       .order("expiry_date", { ascending: true }),
     supabase
       .from("payments")
-      .select("id, paid_on, created_at, amount, notes, member_id")
+      .select(
+        "id, paid_on, created_at, amount, notes, member_id, payment_type, trainer_shift"
+      )
       .eq("gym_id", gymId)
       .gte("paid_on", periodStart)
       .lte("paid_on", periodEnd)
       .order("paid_on", { ascending: false })
       .order("created_at", { ascending: false })
-      .limit(200),
+      .limit(300),
     isOwner
       ? supabase
           .from("expenses")
@@ -454,6 +493,12 @@ export default async function ProtectedDashboard({
 
   const activeCount = activeMembersList.length;
   const inactiveCount = inactiveMembersList.length;
+  const morningMembersCount = activeMembersList.filter(
+    (m) => m.trainer_shift === "morning"
+  ).length;
+  const eveningMembersCount = activeMembersList.filter(
+    (m) => m.trainer_shift === "evening"
+  ).length;
   const newMembersInPeriod = allMembers.filter((m) => {
     const jd = toDateStr(m.join_date);
     return jd >= periodStart && jd <= periodEnd;
@@ -466,6 +511,69 @@ export default async function ProtectedDashboard({
     const d = toDateStr(p.paid_on || p.created_at);
     return d >= periodStart && d <= periodEnd;
   });
+
+  // Strict financial split: Gym Collections (Net Profit) vs Personal Training + Morning Class
+  const gymPayments = periodPayments.filter(
+    (p) => !p.payment_type || p.payment_type === "gym"
+  );
+  const morningPtPayments = periodPayments.filter(
+    (p) => p.payment_type === "pt" && p.trainer_shift === "morning"
+  );
+  const morningClassPayments = periodPayments.filter(
+    (p) => p.payment_type === "class"
+  );
+  const eveningPtPayments = periodPayments.filter(
+    (p) => p.payment_type === "pt" && p.trainer_shift === "evening"
+  );
+  const unassignedPtPayments = periodPayments.filter(
+    (p) =>
+      p.payment_type === "pt" &&
+      p.trainer_shift !== "morning" &&
+      p.trainer_shift !== "evening"
+  );
+
+  const gymCollections = gymPayments.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0
+  );
+  const morningPtAmount = morningPtPayments.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0
+  );
+  const morningClassAmount = morningClassPayments.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0
+  );
+  const morningTrainingTotal = morningPtAmount + morningClassAmount;
+  const eveningTrainingTotal = eveningPtPayments.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0
+  );
+  const unassignedPtAmount = unassignedPtPayments.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0
+  );
+  const totalPersonalTraining =
+    morningTrainingTotal + eveningTrainingTotal + unassignedPtAmount;
+
+  const morningPaidIds = new Set(
+    [...morningPtPayments, ...morningClassPayments]
+      .map((p) => p.member_id)
+      .filter(Boolean)
+  );
+  const eveningPaidIds = new Set(
+    eveningPtPayments.map((p) => p.member_id).filter(Boolean)
+  );
+  const ptPaidIds = new Set(
+    [
+      ...morningPtPayments,
+      ...morningClassPayments,
+      ...eveningPtPayments,
+      ...unassignedPtPayments,
+    ]
+      .map((p) => p.member_id)
+      .filter(Boolean)
+  );
 
   const paidMemberIdsInPeriod = new Set(
     periodPayments.map((p) => p.member_id).filter(Boolean)
@@ -492,6 +600,21 @@ export default async function ProtectedDashboard({
   };
 
   const filteredInvoices = periodPayments.filter((p) => {
+    if (filter === "morning") {
+      const isMorningPtOrClass =
+        p.payment_type === "class" ||
+        (p.payment_type === "pt" && p.trainer_shift === "morning");
+      if (!isMorningPtOrClass) return false;
+    } else if (filter === "evening") {
+      const isEveningPt =
+        p.payment_type === "pt" && p.trainer_shift === "evening";
+      if (!isEveningPt) return false;
+    } else if (filter === "pt") {
+      const isAnyPtOrClass =
+        p.payment_type === "pt" || p.payment_type === "class";
+      if (!isAnyPtOrClass) return false;
+    }
+
     if (!invQ.trim()) return true;
     const queryLower = invQ.trim().toLowerCase();
     const regQuery = queryLower.startsWith("#") ? queryLower.slice(1) : queryLower;
@@ -515,10 +638,6 @@ export default async function ProtectedDashboard({
     return d >= periodStart && d <= periodEnd;
   });
 
-  const totalCollections = periodPayments.reduce(
-    (sum, p) => sum + Number(p.amount || 0),
-    0
-  );
   const totalDues = allMembers.reduce(
     (sum, m) => sum + Number(m.due_amount || 0),
     0
@@ -527,10 +646,11 @@ export default async function ProtectedDashboard({
     (sum, e) => sum + Number(e.amount || 0),
     0
   );
-  const netProfit = totalCollections - totalExpenses;
-  const totalBilled = totalCollections + totalDues;
+  // PT and Class money are strictly excluded from Net Profit
+  const netProfit = gymCollections - totalExpenses;
+  const totalBilled = gymCollections + totalDues;
   const collectionRate =
-    totalBilled > 0 ? Math.round((totalCollections / totalBilled) * 100) : 100;
+    totalBilled > 0 ? Math.round((gymCollections / totalBilled) * 100) : 100;
 
   const hasCustomDateFilter = Boolean(
     (from && from.trim()) || (month && /^\d{4}-\d{2}$/.test(month))
@@ -550,6 +670,28 @@ export default async function ProtectedDashboard({
       return m.status !== "inactive" && ed >= todayStr && ed <= twoDaysStr;
     }
     if (filter === "dues") return Number(m.due_amount || 0) > 0;
+    if (filter === "morning") {
+      return (
+        (!isMemberInactive(m) && m.trainer_shift === "morning") ||
+        morningPaidIds.has(m.id)
+      );
+    }
+    if (filter === "evening") {
+      return (
+        (!isMemberInactive(m) && m.trainer_shift === "evening") ||
+        eveningPaidIds.has(m.id)
+      );
+    }
+    if (filter === "pt") {
+      const planData = Array.isArray(m.plans) ? m.plans[0] : m.plans;
+      return (
+        (!isMemberInactive(m) &&
+          (m.trainer_shift === "morning" ||
+            m.trainer_shift === "evening" ||
+            planData?.plan_type === "Personal Training")) ||
+        ptPaidIds.has(m.id)
+      );
+    }
 
     if (hasCustomDateFilter) {
       return !isMemberInactive(m) || paidMemberIdsInPeriod.has(m.id);
@@ -626,18 +768,16 @@ export default async function ProtectedDashboard({
     "use server";
     const supabase = await createClient();
     const targetGymId = formData.get("gym_id") as string;
-    const rawPtFee = (formData.get("pt_fee") as string) || "";
-    const rawRegFee = (formData.get("registration_fee") as string) || "";
+    const rawType = ((formData.get("plan_type") as string) || "Without Cardio").trim();
+    const allowedTypes = new Set(PLAN_TYPES.map((t) => t.value));
+    const planType = allowedTypes.has(rawType) ? rawType : "Without Cardio";
 
     const { error: planError } = await supabase.from("plans").insert({
       gym_id: targetGymId,
       name: ((formData.get("name") as string) || "").trim(),
-      plan_type: ((formData.get("plan_type") as string) || "Without Cardio").trim(),
+      plan_type: planType,
       duration_days: Math.max(1, Number(formData.get("duration_days") || 30)),
       price: Math.max(0, Number(formData.get("price") || 0)),
-      pt_fee: rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : 0,
-      registration_fee:
-        rawRegFee.trim() !== "" ? Math.max(0, Number(rawRegFee)) : 0,
     });
     if (planError) {
       redirect(`/protected?error=${encodeURIComponent(planError.message)}`);
@@ -674,20 +814,28 @@ export default async function ProtectedDashboard({
         ((formData.get("account_status") as string) || "active") === "inactive"
           ? "inactive"
           : "active";
+      const trainerShift = normalizeShift(
+        formData.get("trainer_shift") as string
+      );
       const rawRegNo = (formData.get("reg_no") as string) || "";
       const fullName = ((formData.get("full_name") as string) || "").trim();
-      const fatherHusbandName = ((formData.get("father_husband_name") as string) || "").trim();
+      const fatherHusbandName = (
+        (formData.get("father_husband_name") as string) || ""
+      ).trim();
       const cnic = ((formData.get("cnic") as string) || "").trim();
       const gender = ((formData.get("gender") as string) || "Male").trim();
-      const emergencyContact = ((formData.get("emergency_contact") as string) || "").trim();
+      const emergencyContact = (
+        (formData.get("emergency_contact") as string) || ""
+      ).trim();
       const address = ((formData.get("address") as string) || "").trim();
       const rawJoinDate = (formData.get("join_date") as string) || "";
       const rawExpiryDate = (formData.get("expiry_date") as string) || "";
       const rawAdmissionFee = (formData.get("admission_fee") as string) || "";
       const admissionStatus =
         (formData.get("admission_status") as string) || "paid";
-      const rawPtFee = (formData.get("pt_fee") as string) || "";
       const rawFeePaid = (formData.get("fee_paid") as string) || "";
+      const rawPtFee = (formData.get("pt_fee") as string) || "";
+      const rawClassFee = (formData.get("class_fee") as string) || "";
       const rawDueAmount = (formData.get("due_amount") as string) || "";
       const countryCode = (formData.get("country_code") as string) || "92";
       const rawPhone = (formData.get("phone") as string) || "";
@@ -721,68 +869,106 @@ export default async function ProtectedDashboard({
       // 2. Load selected plan defaults
       let days = 30;
       let planPrice = 0;
-      let planPtFee = 0;
-      let planRegFee = 0;
       let planName = "";
       let planType = "";
 
       if (planId) {
         const { data: selectedPlan } = await supabase
           .from("plans")
-          .select("name, plan_type, duration_days, price, pt_fee, registration_fee")
+          .select("name, plan_type, duration_days, price")
           .eq("id", planId)
           .maybeSingle();
 
         if (selectedPlan) {
           days = Number(selectedPlan.duration_days || 30);
           planPrice = Number(selectedPlan.price || 0);
-          planPtFee = Number(selectedPlan.pt_fee || 0);
-          planRegFee = Number(selectedPlan.registration_fee || 0);
           planName = selectedPlan.name || "";
           planType = selectedPlan.plan_type || "";
         }
       }
 
-      // 3. Calculate fees depending on Active vs Inactive (historical import)
-      let feePaid = 0;
-      let dueAmount = 0;
-      let paidAdmission = 0;
-      let ptPaid = 0;
+      const isPtPlan = planType === "Personal Training";
+      const ptExtraVal =
+        rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : 0;
+      const classInputVal =
+        rawClassFee.trim() !== "" ? Math.max(0, Number(rawClassFee)) : 0;
 
-      if (accountStatus === "inactive") {
-        // Historical old members do NOT create an invoice or auto-add unpaid plan dues
-        feePaid = 0;
-        dueAmount =
-          rawDueAmount.trim() !== "" ? Math.max(0, Number(rawDueAmount)) : 0;
-      } else {
-        const admissionFee =
-          rawAdmissionFee.trim() !== ""
-            ? Math.max(0, Number(rawAdmissionFee))
-            : planRegFee;
-
-        paidAdmission = admissionStatus === "paid" ? admissionFee : 0;
-        const unpaidAdmission = admissionStatus === "unpaid" ? admissionFee : 0;
-
-        const planPaid =
-          rawFeePaid.trim() !== "" ? Math.max(0, Number(rawFeePaid)) : planPrice;
-
-        ptPaid =
-          rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : planPtFee;
-
-        feePaid = planPaid + ptPaid + paidAdmission;
-
-        dueAmount =
-          rawDueAmount.trim() !== ""
-            ? Math.max(0, Number(rawDueAmount)) + unpaidAdmission
-            : Math.max(0, planPrice - planPaid) +
-              Math.max(0, planPtFee - ptPaid) +
-              unpaidAdmission;
-
-        // Safeguard: stop silent Custom/0 active registrations with no invoice
-        if (!planId && feePaid === 0 && dueAmount === 0) {
+      // 3. Enforce trainer shift rules on active entries
+      if (accountStatus === "active") {
+        if (isPtPlan && !trainerShift) {
           redirectUrl = `/protected?error=${encodeURIComponent(
-            "Please select a Membership Plan or enter a Fee / Due amount for Active members. For old members with no current payment, switch Account Status to Inactive (Old Member)."
+            "Please select Morning Trainer or Evening Trainer for a Personal Training plan so the fee goes into the correct section."
           )}`;
+        } else if (ptExtraVal > 0 && !trainerShift) {
+          redirectUrl = `/protected?error=${encodeURIComponent(
+            "Please select Morning Trainer or Evening Trainer when entering a PT fee."
+          )}`;
+        } else if (classInputVal > 0 && trainerShift !== "morning") {
+          redirectUrl = `/protected?error=${encodeURIComponent(
+            "Class fee is available only with Morning Trainer. Please select Morning Trainer or leave Class Fee blank."
+          )}`;
+        }
+      }
+
+      // 4. Calculate separate Gym, PT, and Morning Class amounts
+      let gymPaidTotal = 0;
+      let ptPaidTotal = 0;
+      let classPaidTotal = 0;
+      let paidAdmission = 0;
+      let dueAmount = 0;
+
+      if (!redirectUrl) {
+        if (accountStatus === "inactive") {
+          // Historical old members do NOT create any invoice or auto-add dues
+          dueAmount =
+            rawDueAmount.trim() !== "" ? Math.max(0, Number(rawDueAmount)) : 0;
+        } else {
+          const admissionFee =
+            rawAdmissionFee.trim() !== ""
+              ? Math.max(0, Number(rawAdmissionFee))
+              : 0;
+          paidAdmission = admissionStatus === "paid" ? admissionFee : 0;
+          const unpaidAdmission = admissionStatus === "unpaid" ? admissionFee : 0;
+
+          if (isPtPlan) {
+            ptPaidTotal =
+              rawFeePaid.trim() !== ""
+                ? Math.max(0, Number(rawFeePaid))
+                : rawPtFee.trim() !== ""
+                ? Math.max(0, Number(rawPtFee))
+                : planPrice;
+            gymPaidTotal = paidAdmission;
+            dueAmount =
+              rawDueAmount.trim() !== ""
+                ? Math.max(0, Number(rawDueAmount)) + unpaidAdmission
+                : Math.max(0, planPrice - ptPaidTotal) + unpaidAdmission;
+          } else {
+            const planPaid =
+              rawFeePaid.trim() !== ""
+                ? Math.max(0, Number(rawFeePaid))
+                : planPrice;
+            gymPaidTotal = planPaid + paidAdmission;
+            ptPaidTotal = ptExtraVal;
+            dueAmount =
+              rawDueAmount.trim() !== ""
+                ? Math.max(0, Number(rawDueAmount)) + unpaidAdmission
+                : Math.max(0, planPrice - planPaid) + unpaidAdmission;
+          }
+
+          classPaidTotal = trainerShift === "morning" ? classInputVal : 0;
+
+          // Safeguard: stop silent Custom/0 active registrations with no invoice
+          if (
+            !planId &&
+            gymPaidTotal === 0 &&
+            ptPaidTotal === 0 &&
+            classPaidTotal === 0 &&
+            dueAmount === 0
+          ) {
+            redirectUrl = `/protected?error=${encodeURIComponent(
+              "Please select a Membership Plan or enter a Fee / Due amount for Active members. For old members with no current payment, switch Account Status to Inactive (Old Member)."
+            )}`;
+          }
         }
       }
 
@@ -810,6 +996,8 @@ export default async function ProtectedDashboard({
             gym_id: targetGymId,
             reg_no: regNo,
             plan_id: planId,
+            trainer_shift: trainerShift || null,
+            class_enrolled: trainerShift === "morning" && classPaidTotal > 0,
             full_name: fullName,
             father_husband_name: fatherHusbandName || null,
             cnic: cnic || null,
@@ -832,30 +1020,90 @@ export default async function ProtectedDashboard({
           redirectUrl = `/protected?error=${encodeURIComponent(friendlyMsg)}`;
         } else {
           const newMemberId = insertedMembers?.[0]?.id;
-          if (accountStatus === "active" && newMemberId && feePaid > 0) {
-            const baseLabel = planName
-              ? `${planName}${planType ? ` (${planType})` : ""} fee`
-              : "Registration fee";
-            const ptLabel =
-              ptPaid > 0 ? ` + Rs. ${ptPaid.toLocaleString()} PT` : "";
-            const admissionLabel =
-              paidAdmission > 0
-                ? ` + Rs. ${paidAdmission.toLocaleString()} reg fee`
-                : "";
+          if (accountStatus === "active" && newMemberId) {
             const dueLabel =
               dueAmount > 0 ? ` (Rs. ${dueAmount.toLocaleString()} due)` : "";
+            const shiftLabel =
+              trainerShift === "morning"
+                ? "Morning Trainer"
+                : trainerShift === "evening"
+                ? "Evening Trainer"
+                : "";
 
-            const { error: payError } = await supabase.from("payments").insert({
-              gym_id: targetGymId,
-              member_id: newMemberId,
-              amount: feePaid,
-              paid_on: joinDateStr,
-              payment_method: "cash",
-              notes: `${baseLabel}${ptLabel}${admissionLabel}${dueLabel}`,
-            });
+            const paymentRows: Array<{
+              gym_id: string;
+              member_id: string;
+              amount: number;
+              paid_on: string;
+              payment_method: string;
+              payment_type: string;
+              trainer_shift: string | null;
+              notes: string;
+            }> = [];
 
-            if (payError) {
-              redirectUrl = `/protected?error=${encodeURIComponent(payError.message)}`;
+            if (gymPaidTotal > 0) {
+              const baseLabel =
+                !isPtPlan && planName
+                  ? `${planName}${planType ? ` (${planType})` : ""} fee`
+                  : "Registration fee";
+              const admissionLabel =
+                !isPtPlan && paidAdmission > 0
+                  ? ` + Rs. ${paidAdmission.toLocaleString()} reg fee`
+                  : "";
+              paymentRows.push({
+                gym_id: targetGymId,
+                member_id: newMemberId,
+                amount: gymPaidTotal,
+                paid_on: joinDateStr,
+                payment_method: "cash",
+                payment_type: "gym",
+                trainer_shift: trainerShift || null,
+                notes: `${baseLabel}${admissionLabel}${dueLabel}`,
+              });
+            }
+
+            if (ptPaidTotal > 0) {
+              const ptBase =
+                isPtPlan && planName
+                  ? `Personal Training: ${planName}`
+                  : "Personal Training";
+              const attachDue = gymPaidTotal === 0 ? dueLabel : "";
+              paymentRows.push({
+                gym_id: targetGymId,
+                member_id: newMemberId,
+                amount: ptPaidTotal,
+                paid_on: joinDateStr,
+                payment_method: "cash",
+                payment_type: "pt",
+                trainer_shift: trainerShift || "morning",
+                notes: `${ptBase}${shiftLabel ? ` (${shiftLabel})` : ""}${attachDue}`,
+              });
+            }
+
+            if (classPaidTotal > 0) {
+              const attachDue =
+                gymPaidTotal === 0 && ptPaidTotal === 0 ? dueLabel : "";
+              paymentRows.push({
+                gym_id: targetGymId,
+                member_id: newMemberId,
+                amount: classPaidTotal,
+                paid_on: joinDateStr,
+                payment_method: "cash",
+                payment_type: "class",
+                trainer_shift: "morning",
+                notes: `Morning Class Fee (Morning Trainer)${attachDue}`,
+              });
+            }
+
+            if (paymentRows.length > 0) {
+              const { error: payError } = await supabase
+                .from("payments")
+                .insert(paymentRows);
+              if (payError) {
+                redirectUrl = `/protected?error=${encodeURIComponent(
+                  payError.message
+                )}`;
+              }
             }
           }
 
@@ -877,11 +1125,14 @@ export default async function ProtectedDashboard({
         err &&
         typeof err === "object" &&
         "digest" in err &&
-        String((err as { digest?: unknown }).digest || "").startsWith("NEXT_REDIRECT")
+        String((err as { digest?: unknown }).digest || "").startsWith(
+          "NEXT_REDIRECT"
+        )
       ) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : "Failed to register member";
+      const msg =
+        err instanceof Error ? err.message : "Failed to register member";
       redirectUrl = `/protected?error=${encodeURIComponent(msg)}`;
     }
 
@@ -897,10 +1148,12 @@ export default async function ProtectedDashboard({
     const targetGymId = formData.get("gym_id") as string;
     const memberId = formData.get("member_id") as string;
     const planId = (formData.get("plan_id") as string) || null;
+    const trainerShift = normalizeShift(formData.get("trainer_shift") as string);
     const rawStartDate = (formData.get("start_date") as string) || "";
     const rawDuration = (formData.get("duration_days") as string) || "";
     const rawPlanFee = (formData.get("plan_fee_paid") as string) || "";
-    const rawPtFee = (formData.get("pt_fee_paid") as string) || "";
+    const rawPtFee = (formData.get("pt_fee") as string) || "";
+    const rawClassFee = (formData.get("class_fee") as string) || "";
     const rawRegFee = (formData.get("reg_fee") as string) || "";
     const rawNewDue = (formData.get("new_due_amount") as string) || "";
     const returnTo = (formData.get("return_to") as string) || "/protected";
@@ -909,28 +1162,56 @@ export default async function ProtectedDashboard({
       .toISOString()
       .split("T")[0];
     const startDateStr =
-      rawStartDate.trim() !== "" ? rawStartDate.trim().slice(0, 10) : fallbackToday;
+      rawStartDate.trim() !== ""
+        ? rawStartDate.trim().slice(0, 10)
+        : fallbackToday;
 
     let planDays = 30;
     let planPrice = 0;
-    let planPtFee = 0;
     let planName = "";
     let planType = "";
 
     if (planId) {
       const { data: selectedPlan } = await supabase
         .from("plans")
-        .select("name, plan_type, duration_days, price, pt_fee")
+        .select("name, plan_type, duration_days, price")
         .eq("id", planId)
         .maybeSingle();
 
       if (selectedPlan) {
         planDays = Number(selectedPlan.duration_days || 30);
         planPrice = Number(selectedPlan.price || 0);
-        planPtFee = Number(selectedPlan.pt_fee || 0);
         planName = selectedPlan.name || "";
         planType = selectedPlan.plan_type || "";
       }
+    }
+
+    const isPtPlan = planType === "Personal Training";
+    const ptExtraVal =
+      rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : 0;
+    const classInputVal =
+      rawClassFee.trim() !== "" ? Math.max(0, Number(rawClassFee)) : 0;
+
+    if (isPtPlan && !trainerShift) {
+      redirect(
+        `/protected?error=${encodeURIComponent(
+          "Please select Morning Trainer or Evening Trainer for a Personal Training plan."
+        )}`
+      );
+    }
+    if (ptExtraVal > 0 && !trainerShift) {
+      redirect(
+        `/protected?error=${encodeURIComponent(
+          "Please select Morning Trainer or Evening Trainer when entering a PT fee."
+        )}`
+      );
+    }
+    if (classInputVal > 0 && trainerShift !== "morning") {
+      redirect(
+        `/protected?error=${encodeURIComponent(
+          "Class fee is available only with Morning Trainer."
+        )}`
+      );
     }
 
     const days =
@@ -941,17 +1222,29 @@ export default async function ProtectedDashboard({
       .toISOString()
       .split("T")[0];
 
-    // Editable fee increase/decrease without forcing fake dues when discounted
-    const planFeePaid =
-      rawPlanFee.trim() !== "" ? Math.max(0, Number(rawPlanFee)) : planPrice;
-    const ptFeePaid =
-      rawPtFee.trim() !== "" ? Math.max(0, Number(rawPtFee)) : planPtFee;
     const regFeePaid =
       rawRegFee.trim() !== "" ? Math.max(0, Number(rawRegFee)) : 0;
     const newDue =
       rawNewDue.trim() !== "" ? Math.max(0, Number(rawNewDue)) : 0;
 
-    const totalPaid = planFeePaid + ptFeePaid + regFeePaid;
+    let gymPaidTotal = 0;
+    let ptPaidTotal = 0;
+    const classPaidTotal = trainerShift === "morning" ? classInputVal : 0;
+
+    if (isPtPlan) {
+      ptPaidTotal =
+        rawPlanFee.trim() !== ""
+          ? Math.max(0, Number(rawPlanFee))
+          : rawPtFee.trim() !== ""
+          ? Math.max(0, Number(rawPtFee))
+          : planPrice;
+      gymPaidTotal = regFeePaid;
+    } else {
+      const planPaid =
+        rawPlanFee.trim() !== "" ? Math.max(0, Number(rawPlanFee)) : planPrice;
+      gymPaidTotal = planPaid + regFeePaid;
+      ptPaidTotal = ptExtraVal;
+    }
 
     const { data: currentMember } = await supabase
       .from("members")
@@ -965,6 +1258,8 @@ export default async function ProtectedDashboard({
       .from("members")
       .update({
         plan_id: planId,
+        trainer_shift: trainerShift || null,
+        class_enrolled: trainerShift === "morning" && classPaidTotal > 0,
         status: "active",
         expiry_date: newExpiryStr,
         due_amount: updatedDue,
@@ -975,26 +1270,84 @@ export default async function ProtectedDashboard({
       redirect(`/protected?error=${encodeURIComponent(updateError.message)}`);
     }
 
-    if (totalPaid > 0) {
-      const baseLabel = planName
-        ? `Reactivated: ${planName}${planType ? ` (${planType})` : ""}`
-        : `Reactivated (+${days}d)`;
-      const ptLabel =
-        ptFeePaid > 0 ? ` + Rs. ${ptFeePaid.toLocaleString()} PT` : "";
-      const regLabel =
-        regFeePaid > 0 ? ` + Rs. ${regFeePaid.toLocaleString()} reg fee` : "";
-      const dueLabel =
-        newDue > 0 ? ` (Rs. ${newDue.toLocaleString()} new due)` : "";
+    const dueLabel =
+      newDue > 0 ? ` (Rs. ${newDue.toLocaleString()} new due)` : "";
+    const shiftLabel =
+      trainerShift === "morning"
+        ? "Morning Trainer"
+        : trainerShift === "evening"
+        ? "Evening Trainer"
+        : "";
 
-      const { error: payError } = await supabase.from("payments").insert({
+    const paymentRows: Array<{
+      gym_id: string;
+      member_id: string;
+      amount: number;
+      paid_on: string;
+      payment_method: string;
+      payment_type: string;
+      trainer_shift: string | null;
+      notes: string;
+    }> = [];
+
+    if (gymPaidTotal > 0) {
+      const baseLabel =
+        !isPtPlan && planName
+          ? `Reactivated: ${planName}${planType ? ` (${planType})` : ""}`
+          : "Reactivation reg fee";
+      const regLabel =
+        !isPtPlan && regFeePaid > 0
+          ? ` + Rs. ${regFeePaid.toLocaleString()} reg fee`
+          : "";
+      paymentRows.push({
         gym_id: targetGymId,
         member_id: memberId,
-        amount: totalPaid,
+        amount: gymPaidTotal,
         paid_on: startDateStr,
         payment_method: "cash",
-        notes: `${baseLabel}${ptLabel}${regLabel}${dueLabel}`,
+        payment_type: "gym",
+        trainer_shift: trainerShift || null,
+        notes: `${baseLabel}${regLabel}${dueLabel}`,
       });
+    }
 
+    if (ptPaidTotal > 0) {
+      const ptBase =
+        isPtPlan && planName
+          ? `Reactivated PT: ${planName}`
+          : "Reactivated PT";
+      const attachDue = gymPaidTotal === 0 ? dueLabel : "";
+      paymentRows.push({
+        gym_id: targetGymId,
+        member_id: memberId,
+        amount: ptPaidTotal,
+        paid_on: startDateStr,
+        payment_method: "cash",
+        payment_type: "pt",
+        trainer_shift: trainerShift || "morning",
+        notes: `${ptBase}${shiftLabel ? ` (${shiftLabel})` : ""}${attachDue}`,
+      });
+    }
+
+    if (classPaidTotal > 0) {
+      const attachDue =
+        gymPaidTotal === 0 && ptPaidTotal === 0 ? dueLabel : "";
+      paymentRows.push({
+        gym_id: targetGymId,
+        member_id: memberId,
+        amount: classPaidTotal,
+        paid_on: startDateStr,
+        payment_method: "cash",
+        payment_type: "class",
+        trainer_shift: "morning",
+        notes: `Reactivated Morning Class (Morning Trainer)${attachDue}`,
+      });
+    }
+
+    if (paymentRows.length > 0) {
+      const { error: payError } = await supabase
+        .from("payments")
+        .insert(paymentRows);
       if (payError) {
         redirect(`/protected?error=${encodeURIComponent(payError.message)}`);
       }
@@ -1016,6 +1369,20 @@ export default async function ProtectedDashboard({
 
     if (dueAmount <= 0) return;
 
+    const { data: memberRow } = await supabase
+      .from("members")
+      .select("trainer_shift, plans(plan_type)")
+      .eq("id", memberId)
+      .maybeSingle();
+
+    const planInfo = memberRow?.plans
+      ? Array.isArray(memberRow.plans)
+        ? memberRow.plans[0]
+        : memberRow.plans
+      : null;
+    const isPtDue = planInfo?.plan_type === "Personal Training";
+    const shiftVal = normalizeShift(memberRow?.trainer_shift);
+
     await Promise.all([
       supabase.from("members").update({ due_amount: 0 }).eq("id", memberId),
       supabase.from("payments").insert({
@@ -1024,7 +1391,11 @@ export default async function ProtectedDashboard({
         amount: dueAmount,
         paid_on: paidDateStr,
         payment_method: "cash",
-        notes: "Pending dues cleared",
+        payment_type: isPtDue ? "pt" : "gym",
+        trainer_shift: isPtDue ? shiftVal || "morning" : shiftVal || null,
+        notes: isPtDue
+          ? `Pending PT dues cleared${shiftVal ? ` (${shiftVal})` : ""}`
+          : "Pending dues cleared",
       }),
     ]);
 
@@ -1076,6 +1447,8 @@ export default async function ProtectedDashboard({
       ((formData.get("status") as string) || "active") === "inactive"
         ? "inactive"
         : "active";
+    const trainerShift = normalizeShift(formData.get("trainer_shift") as string);
+    const classChecked = formData.get("class_enrolled") === "on";
     const returnTo = (formData.get("return_to") as string) || "/protected";
 
     let regNoValue: number | null = null;
@@ -1096,6 +1469,8 @@ export default async function ProtectedDashboard({
       .update({
         reg_no: regNoValue,
         status: newStatus,
+        trainer_shift: trainerShift || null,
+        class_enrolled: trainerShift === "morning" ? classChecked : false,
         full_name: formData.get("full_name") as string,
         father_husband_name:
           ((formData.get("father_husband_name") as string) || "").trim() || null,
@@ -1148,6 +1523,9 @@ export default async function ProtectedDashboard({
     const currentExpiry = formData.get("current_expiry") as string;
     const daysToAdd = Number(formData.get("days") || 30);
     const amount = Number(formData.get("amount") || 0);
+    const planType = (formData.get("plan_type") as string) || "";
+    const trainerShift = normalizeShift(formData.get("trainer_shift") as string);
+    const isPtPlan = planType === "Personal Training";
 
     const today = new Date(Date.now() + 5 * 60 * 60 * 1000)
       .toISOString()
@@ -1174,7 +1552,13 @@ export default async function ProtectedDashboard({
         amount,
         paid_on: today,
         payment_method: "cash",
-        notes: `Renewal (+${daysToAdd} days)`,
+        payment_type: isPtPlan ? "pt" : "gym",
+        trainer_shift: isPtPlan ? trainerShift || "morning" : trainerShift || null,
+        notes: isPtPlan
+          ? `PT Renewal (+${daysToAdd} days)${
+              trainerShift ? ` (${trainerShift})` : ""
+            }`
+          : `Renewal (+${daysToAdd} days)`,
       });
     }
 
@@ -1283,6 +1667,23 @@ export default async function ProtectedDashboard({
             <option value="active">Active</option>
             <option value="inactive">Inactive</option>
           </select>
+          <select
+            name="trainer_shift"
+            defaultValue={m.trainer_shift || ""}
+            className="p-1.5 text-xs border rounded-lg bg-background"
+          >
+            <option value="">No Trainer</option>
+            <option value="morning">Morning Trainer</option>
+            <option value="evening">Evening Trainer</option>
+          </select>
+          <label className="flex items-center gap-1.5 text-xs px-2 py-1.5 border rounded-lg bg-background">
+            <input
+              type="checkbox"
+              name="class_enrolled"
+              defaultChecked={Boolean(m.class_enrolled)}
+            />
+            Morning Class (Morning only)
+          </label>
           <input
             name="phone"
             defaultValue={m.phone}
@@ -1328,7 +1729,7 @@ export default async function ProtectedDashboard({
             placeholder="Due Rs"
             className="p-1.5 text-xs border rounded-lg bg-background"
           />
-          <div className="flex gap-2 sm:col-span-3">
+          <div className="flex gap-2">
             <SubmitButton
               pendingText="Saving..."
               className="px-3 py-1.5 text-xs font-semibold bg-emerald-500 text-zinc-950 rounded-lg"
@@ -1639,13 +2040,15 @@ export default async function ProtectedDashboard({
           </div>
         </div>
 
-        {/* Visual Fee Collection Progress Bar (Owner Only) */}
+        {/* Visual Fee Collection Progress Bar (Owner Only — Gym Fees Only) */}
         {isOwner && (
           <div className="space-y-1.5 pt-1">
             <div className="flex justify-between text-[11px] text-muted-foreground">
-              <span>Fee Collection Rate ({collectionRate}% collected)</span>
               <span>
-                Rs. {totalCollections.toLocaleString()} collected / Rs.{" "}
+                Gym Fee Collection Rate ({collectionRate}% collected • Excl. PT/Class)
+              </span>
+              <span>
+                Rs. {gymCollections.toLocaleString()} collected / Rs.{" "}
                 {totalBilled.toLocaleString()} total billed
               </span>
             </div>
@@ -1661,7 +2064,7 @@ export default async function ProtectedDashboard({
         )}
       </div>
 
-      {/* KPI Cards */}
+      {/* Main Gym KPI Cards (PT & Class strictly excluded from Net Profit) */}
       <div
         className={`grid grid-cols-2 ${
           isOwner ? "md:grid-cols-6" : "md:grid-cols-2"
@@ -1699,10 +2102,10 @@ export default async function ProtectedDashboard({
                 Collections
               </p>
               <p className="text-xl font-extrabold mt-1 text-emerald-500">
-                Rs. {totalCollections.toLocaleString()}
+                Rs. {gymCollections.toLocaleString()}
               </p>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Cash received
+                Gym fees (excl. PT/Class)
               </p>
             </div>
 
@@ -1745,16 +2148,117 @@ export default async function ProtectedDashboard({
                 Rs. {netProfit.toLocaleString()}
               </p>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                After expenses
+                Excl. PT & Class
               </p>
             </div>
           </>
         )}
       </div>
 
+      {/* Separate Personal Training & Morning Class Section (Owner Only — Excluded from Net Profit) */}
+      {isOwner && (
+        <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/5 backdrop-blur-md p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
+                Personal Training & Morning Class ({periodLabel})
+              </h2>
+              <p className="text-[11px] text-muted-foreground">
+                Tracked separately — <strong>not included in Gym Net Profit</strong>. Class money goes to <strong>Morning Training</strong> only.
+              </p>
+            </div>
+            {(filter === "morning" || filter === "evening" || filter === "pt") && (
+              <a
+                href={buildFilterHref({ filter: "all" })}
+                className="px-2.5 py-1 text-xs border border-cyan-500/30 rounded-lg hover:bg-muted text-cyan-400"
+              >
+                Clear Shift Filter
+              </a>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <a
+              href={buildFilterHref({
+                filter: filter === "morning" ? "all" : "morning",
+              })}
+              className={`p-4 border border-t-2 border-t-cyan-400 rounded-xl transition-all hover:-translate-y-0.5 ${
+                filter === "morning"
+                  ? "bg-cyan-500/15 border-cyan-400"
+                  : "bg-card/80 hover:border-cyan-500/60"
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold text-cyan-400 uppercase tracking-wider">
+                  Morning Training
+                </p>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300">
+                  {morningMembersCount} active
+                </span>
+              </div>
+              <p className="text-2xl font-extrabold mt-1 text-cyan-300">
+                Rs. {morningTrainingTotal.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                PT: Rs. {morningPtAmount.toLocaleString()} • Class: Rs.{" "}
+                {morningClassAmount.toLocaleString()}
+              </p>
+            </a>
+
+            <a
+              href={buildFilterHref({
+                filter: filter === "evening" ? "all" : "evening",
+              })}
+              className={`p-4 border border-t-2 border-t-indigo-400 rounded-xl transition-all hover:-translate-y-0.5 ${
+                filter === "evening"
+                  ? "bg-indigo-500/15 border-indigo-400"
+                  : "bg-card/80 hover:border-indigo-500/60"
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold text-indigo-400 uppercase tracking-wider">
+                  Evening Training
+                </p>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
+                  {eveningMembersCount} active
+                </span>
+              </div>
+              <p className="text-2xl font-extrabold mt-1 text-indigo-300">
+                Rs. {eveningTrainingTotal.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Evening PT only (no class)
+              </p>
+            </a>
+
+            <a
+              href={buildFilterHref({ filter: filter === "pt" ? "all" : "pt" })}
+              className={`p-4 border border-t-2 border-t-amber-400 rounded-xl transition-all hover:-translate-y-0.5 ${
+                filter === "pt"
+                  ? "bg-amber-500/15 border-amber-400"
+                  : "bg-card/80 hover:border-amber-500/60"
+              }`}
+            >
+              <p className="text-[11px] font-semibold text-amber-400 uppercase tracking-wider">
+                Total Personal Training
+              </p>
+              <p className="text-2xl font-extrabold mt-1 text-amber-300">
+                Rs. {totalPersonalTraining.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Morning + Evening + Class (not in profit)
+                {unassignedPtAmount > 0
+                  ? ` • Unassigned: Rs. ${unassignedPtAmount.toLocaleString()}`
+                  : ""}
+              </p>
+            </a>
+          </div>
+        </div>
+      )}
+
       {/* Quick Actions */}
       <div className={`grid ${isOwner ? "md:grid-cols-3" : "md:grid-cols-2"} gap-5`}>
-        {/* 1. Add & Manage Membership Plans */}
+        {/* 1. Membership Plans (3 clean types only — no PT Class or Reg Fee boxes) */}
         <div className="p-5 border bg-card/75 backdrop-blur-md rounded-xl shadow-sm space-y-3.5">
           <div className="flex items-center gap-2">
             <span className="h-6 w-6 rounded-md bg-secondary flex items-center justify-center text-xs font-bold">
@@ -1762,7 +2266,7 @@ export default async function ProtectedDashboard({
             </span>
             <h2 className="text-base font-bold">Membership Plans</h2>
           </div>
-          <form action={addPlan} className="space-y-2.5">
+          <form action={addPlan} className="space-y-3">
             <input type="hidden" name="gym_id" value={gymId} />
             <div>
               <label className="block text-[11px] text-muted-foreground mb-1">
@@ -1777,11 +2281,11 @@ export default async function ProtectedDashboard({
             </div>
             <div>
               <label className="block text-[11px] text-muted-foreground mb-1">
-                Plan Option / Type *
+                Plan Option Type *
               </label>
               <select
                 name="plan_type"
-                defaultValue="Without Cardio"
+                defaultValue="With Cardio"
                 className="w-full p-2 border rounded-lg bg-background/80 text-sm"
               >
                 {PLAN_TYPES.map((t) => (
@@ -1807,7 +2311,7 @@ export default async function ProtectedDashboard({
               </div>
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Gym / Plan Fee (Rs.) *
+                  Fee (Rs.) *
                 </label>
                 <input
                   name="price"
@@ -1815,34 +2319,6 @@ export default async function ProtectedDashboard({
                   min={0}
                   required
                   placeholder="3000"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  PT Class Fee (Rs.)
-                </label>
-                <input
-                  name="pt_fee"
-                  type="number"
-                  min={0}
-                  defaultValue={0}
-                  placeholder="0"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  Registration Fee (Rs.)
-                </label>
-                <input
-                  name="registration_fee"
-                  type="number"
-                  min={0}
-                  defaultValue={0}
-                  placeholder="0"
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
@@ -1860,7 +2336,7 @@ export default async function ProtectedDashboard({
               <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Active Plans ({plans.length})
               </p>
-              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
                 {plans.map((p) => (
                   <div
                     key={p.id}
@@ -1870,20 +2346,20 @@ export default async function ProtectedDashboard({
                       <div className="font-semibold truncate">
                         {p.name}{" "}
                         {p.plan_type && (
-                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 ml-1">
+                          <span
+                            className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ml-1 ${
+                              p.plan_type === "Personal Training"
+                                ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/25"
+                                : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                            }`}
+                          >
                             {p.plan_type}
                           </span>
                         )}
                       </div>
                       <div className="text-[11px] text-muted-foreground mt-0.5">
-                        {p.duration_days}d • Fee: Rs.{" "}
+                        {p.duration_days}d • Rs.{" "}
                         {Number(p.price || 0).toLocaleString()}
-                        {Number(p.pt_fee || 0) > 0
-                          ? ` • PT: Rs. ${Number(p.pt_fee).toLocaleString()}`
-                          : ""}
-                        {Number(p.registration_fee || 0) > 0
-                          ? ` • Reg: Rs. ${Number(p.registration_fee).toLocaleString()}`
-                          : ""}
                       </div>
                     </div>
                     {isOwner && (
@@ -1904,7 +2380,7 @@ export default async function ProtectedDashboard({
           )}
         </div>
 
-        {/* 2. Register Member + Old Inactive Entry + Reg # */}
+        {/* 2. Register Member + Old Inactive Entry + Reg # + Trainer Shift */}
         <div className="p-5 border border-emerald-500/30 bg-card/80 backdrop-blur-md rounded-xl shadow-md space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1944,7 +2420,9 @@ export default async function ProtectedDashboard({
                   className="w-full p-2 border rounded-lg bg-background/80 text-xs font-medium"
                 >
                   <option value="active">Active (New + Invoice)</option>
-                  <option value="inactive">Inactive (Old Member — No Invoice)</option>
+                  <option value="inactive">
+                    Inactive (Old Member — No Invoice)
+                  </option>
                 </select>
               </div>
             </div>
@@ -2024,30 +2502,28 @@ export default async function ProtectedDashboard({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-2">
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  Mobile / WhatsApp Number *
-                </label>
-                <div className="flex gap-2">
-                  <select
-                    name="country_code"
-                    defaultValue="92"
-                    className="p-2 border rounded-lg bg-background/80 text-xs font-medium w-[108px] shrink-0"
-                  >
-                    {COUNTRY_CODES.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    name="phone"
-                    required
-                    placeholder="300 1234567"
-                    className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                  />
-                </div>
+            <div>
+              <label className="block text-[11px] text-muted-foreground mb-1">
+                Mobile / WhatsApp Number *
+              </label>
+              <div className="flex gap-2">
+                <select
+                  name="country_code"
+                  defaultValue="92"
+                  className="p-2 border rounded-lg bg-background/80 text-xs font-medium w-[108px] shrink-0"
+                >
+                  {COUNTRY_CODES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  name="phone"
+                  required
+                  placeholder="300 1234567"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
               </div>
             </div>
 
@@ -2076,7 +2552,7 @@ export default async function ProtectedDashboard({
 
             <div>
               <label className="block text-[11px] text-muted-foreground mb-1">
-                Membership Plan (Auto-fills Gym, PT & Reg fees when blank)
+                Membership Plan
               </label>
               <select
                 name="plan_id"
@@ -2091,6 +2567,9 @@ export default async function ProtectedDashboard({
               </select>
             </div>
 
+            {/* Dynamic Morning/Evening Trainer & Morning-Only Class */}
+            <TrainerShiftFields />
+
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
@@ -2100,8 +2579,8 @@ export default async function ProtectedDashboard({
                   name="admission_fee"
                   type="number"
                   min={0}
-                  placeholder="Auto (Plan Reg)"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  placeholder="0"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
               <div>
@@ -2119,25 +2598,13 @@ export default async function ProtectedDashboard({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Plan Fee Paid
+                  Plan Fee Paid (Auto if blank)
                 </label>
                 <input
                   name="fee_paid"
-                  type="number"
-                  min={0}
-                  placeholder="Auto"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  PT Class Fee
-                </label>
-                <input
-                  name="pt_fee"
                   type="number"
                   min={0}
                   placeholder="Auto"
@@ -2159,7 +2626,7 @@ export default async function ProtectedDashboard({
             </div>
 
             <p className="text-[10px] text-muted-foreground leading-snug">
-              Tip: Selecting <strong>Inactive (Old Member)</strong> saves the record directly in the Inactive section with no invoice generated.
+              PT & Morning Class payments split automatically into their own receipts (excluded from Gym Net Profit). Selecting <strong>Inactive</strong> skips invoice creation.
             </p>
 
             <SubmitButton
@@ -2286,6 +2753,26 @@ export default async function ProtectedDashboard({
                 Joined ({newMembersInPeriod})
               </a>
               <a
+                href={buildFilterHref({ filter: "morning" })}
+                className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
+                  filter === "morning"
+                    ? "bg-cyan-500 text-zinc-950 border-cyan-500 font-semibold"
+                    : "bg-background/60 hover:bg-muted"
+                }`}
+              >
+                Morning ({morningMembersCount})
+              </a>
+              <a
+                href={buildFilterHref({ filter: "evening" })}
+                className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
+                  filter === "evening"
+                    ? "bg-indigo-500 text-white border-indigo-500 font-semibold"
+                    : "bg-background/60 hover:bg-muted"
+                }`}
+              >
+                Evening ({eveningMembersCount})
+              </a>
+              <a
                 href={buildFilterHref({ filter: "dues" })}
                 className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
                   filter === "dues"
@@ -2338,7 +2825,7 @@ export default async function ProtectedDashboard({
                 <th className="p-3.5">Reg #</th>
                 <th className="p-3.5">Name / Profile</th>
                 <th className="p-3.5">Phone</th>
-                <th className="p-3.5">Plan</th>
+                <th className="p-3.5">Plan / Trainer</th>
                 <th className="p-3.5">Joined</th>
                 <th className="p-3.5">Expiry</th>
                 <th className="p-3.5">Dues</th>
@@ -2359,8 +2846,7 @@ export default async function ProtectedDashboard({
                   const waNumber = formatInternationalPhone(m.phone || "");
                   const planData = Array.isArray(m.plans) ? m.plans[0] : m.plans;
                   const planDays = Number(planData?.duration_days || 30);
-                  const planRenewalAmount =
-                    Number(planData?.price || 0) + Number(planData?.pt_fee || 0);
+                  const planRenewalAmount = Number(planData?.price || 0);
 
                   if (isEditing) {
                     return renderEditRow(m, 9, expStr, dueAmt);
@@ -2380,6 +2866,21 @@ export default async function ProtectedDashboard({
                           {m.gender && (
                             <span className="px-1.5 py-0.5 text-[10px] rounded bg-muted text-muted-foreground">
                               {m.gender}
+                            </span>
+                          )}
+                          {m.trainer_shift === "morning" && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-cyan-500/15 text-cyan-400 border border-cyan-500/25">
+                              Morning Trainer
+                            </span>
+                          )}
+                          {m.trainer_shift === "evening" && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/25">
+                              Evening Trainer
+                            </span>
+                          )}
+                          {m.trainer_shift === "morning" && m.class_enrolled && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-500/15 text-amber-400 border border-amber-500/25">
+                              Class
                             </span>
                           )}
                           {paidMemberIdsInPeriod.has(m.id) && (
@@ -2530,6 +3031,16 @@ export default async function ProtectedDashboard({
                             name="amount"
                             value={planRenewalAmount}
                           />
+                          <input
+                            type="hidden"
+                            name="plan_type"
+                            value={planData?.plan_type || ""}
+                          />
+                          <input
+                            type="hidden"
+                            name="trainer_shift"
+                            value={m.trainer_shift || ""}
+                          />
                           <SubmitButton
                             pendingText="Renewing..."
                             className="px-2.5 py-1 text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg hover:bg-emerald-500/30"
@@ -2623,7 +3134,7 @@ export default async function ProtectedDashboard({
         </div>
       </div>
 
-      {/* 5. Dedicated Inactive / Old / Expired Members Section */}
+      {/* 5. Dedicated Inactive / Old & Expired Members Section */}
       <div className="border border-rose-500/25 bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
         <div className="p-4 border-b border-rose-500/20 bg-rose-500/5 flex flex-wrap justify-between items-center gap-3">
           <div className="space-y-0.5">
@@ -2631,7 +3142,7 @@ export default async function ProtectedDashboard({
               Inactive / Old & Expired Members ({inactiveCount})
             </h2>
             <p className="text-xs text-muted-foreground">
-              Click <strong>Activate</strong> to continue or change the plan, edit the monthly/PT fee (increase or decrease), and optionally charge a registration fee (defaults to Rs. 0).
+              Click <strong>Activate</strong> to continue or change the plan, pick Morning/Evening Trainer (with Class available in Morning only), adjust fees up or down, and optionally charge a registration fee (defaults to Rs. 0).
             </p>
           </div>
           <form method="GET" action="/protected" className="flex gap-2">
@@ -2675,7 +3186,8 @@ export default async function ProtectedDashboard({
                 filteredInactiveMembers.map((m) => {
                   const expStr = toDateStr(m.expiry_date, "");
                   const isManualInactive = m.status === "inactive";
-                  const daysExpired = expStr && expStr < todayStr ? daysSince(expStr) : 0;
+                  const daysExpired =
+                    expStr && expStr < todayStr ? daysSince(expStr) : 0;
                   const dueAmt = Number(m.due_amount || 0);
                   const waNumber = formatInternationalPhone(m.phone || "");
                   const planData = Array.isArray(m.plans) ? m.plans[0] : m.plans;
@@ -2693,7 +3205,11 @@ export default async function ProtectedDashboard({
                           <form action={activateMember} className="space-y-3">
                             <input type="hidden" name="gym_id" value={gymId} />
                             <input type="hidden" name="member_id" value={m.id} />
-                            <input type="hidden" name="return_to" value={returnHref} />
+                            <input
+                              type="hidden"
+                              name="return_to"
+                              value={returnHref}
+                            />
 
                             <div className="flex flex-wrap justify-between items-center gap-2">
                               <div className="text-xs font-semibold text-emerald-400">
@@ -2705,7 +3221,10 @@ export default async function ProtectedDashboard({
                                 {planData?.name && (
                                   <span className="text-muted-foreground font-normal ml-2">
                                     (Old Plan: {planData.name}
-                                    {planData.plan_type ? ` • ${planData.plan_type}` : ""})
+                                    {planData.plan_type
+                                      ? ` • ${planData.plan_type}`
+                                      : ""}
+                                    )
                                   </span>
                                 )}
                               </div>
@@ -2726,7 +3245,9 @@ export default async function ProtectedDashboard({
                                   defaultValue={m.plan_id || ""}
                                   className="w-full p-2 text-xs border rounded-lg bg-background"
                                 >
-                                  <option value="">Custom Plan (type fee below)</option>
+                                  <option value="">
+                                    Custom Plan (type fee below)
+                                  </option>
                                   {plans?.map((p) => (
                                     <option key={p.id} value={p.id}>
                                       {formatPlanOption(p)}
@@ -2748,7 +3269,12 @@ export default async function ProtectedDashboard({
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                            <TrainerShiftFields
+                              defaultShift={m.trainer_shift || ""}
+                              compact
+                            />
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                               <div>
                                 <label className="block text-[11px] text-muted-foreground mb-1">
                                   Duration Override (Days)
@@ -2757,7 +3283,9 @@ export default async function ProtectedDashboard({
                                   name="duration_days"
                                   type="number"
                                   min={1}
-                                  placeholder={`Auto (${planData?.duration_days || 30}d)`}
+                                  placeholder={`Auto (${
+                                    planData?.duration_days || 30
+                                  }d)`}
                                   className="w-full p-2 text-xs border rounded-lg bg-background"
                                 />
                               </div>
@@ -2769,19 +3297,9 @@ export default async function ProtectedDashboard({
                                   name="plan_fee_paid"
                                   type="number"
                                   min={0}
-                                  placeholder={`Auto (${Number(planData?.price || 0)})`}
-                                  className="w-full p-2 text-xs border rounded-lg bg-background"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[11px] text-muted-foreground mb-1">
-                                  PT Class Fee (Rs)
-                                </label>
-                                <input
-                                  name="pt_fee_paid"
-                                  type="number"
-                                  min={0}
-                                  placeholder={`Auto (${Number(planData?.pt_fee || 0)})`}
+                                  placeholder={`Auto (${Number(
+                                    planData?.price || 0
+                                  )})`}
                                   className="w-full p-2 text-xs border rounded-lg bg-background"
                                 />
                               </div>
@@ -2813,7 +3331,7 @@ export default async function ProtectedDashboard({
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                               <p className="text-[11px] text-muted-foreground">
-                                Leave Plan Fee / PT Fee blank to charge the selected plan&apos;s rate, or type any lower/higher amount cleanly.
+                                Leave Plan Fee blank to charge the selected plan&apos;s rate, or type any lower/higher amount cleanly.
                               </p>
                               <div className="flex gap-2">
                                 <SubmitButton
@@ -2845,7 +3363,19 @@ export default async function ProtectedDashboard({
                         {m.reg_no ? `#${m.reg_no}` : "—"}
                       </td>
                       <td className="p-3.5">
-                        <div className="font-semibold">{m.full_name}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap font-semibold">
+                          <span>{m.full_name}</span>
+                          {m.trainer_shift === "morning" && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-cyan-500/15 text-cyan-400">
+                              Morning
+                            </span>
+                          )}
+                          {m.trainer_shift === "evening" && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-indigo-500/15 text-indigo-400">
+                              Evening
+                            </span>
+                          )}
+                        </div>
                         {(m.father_husband_name || m.cnic) && (
                           <div className="text-[11px] text-muted-foreground">
                             {m.father_husband_name && (
@@ -2875,7 +3405,9 @@ export default async function ProtectedDashboard({
                         <div className="text-[11px] text-muted-foreground">
                           {isManualInactive
                             ? "Old / Manual Inactive"
-                            : `${daysExpired} ${daysExpired === 1 ? "day" : "days"} ago`}
+                            : `${daysExpired} ${
+                                daysExpired === 1 ? "day" : "days"
+                              } ago`}
                         </div>
                       </td>
                       <td className="p-3.5">
@@ -2981,9 +3513,30 @@ export default async function ProtectedDashboard({
         {/* Fee Receipts & Auto Invoices Ledger */}
         <div className="border bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
           <div className="p-4 border-b bg-muted/30 flex flex-wrap justify-between items-center gap-2">
-            <h2 className="font-bold text-base">
-              Invoices ({filteredInvoices.length}) — {periodLabel}
-            </h2>
+            <div>
+              <h2 className="font-bold text-base">
+                Invoices ({filteredInvoices.length}) — {periodLabel}
+              </h2>
+              {(filter === "morning" ||
+                filter === "evening" ||
+                filter === "pt") && (
+                <p className="text-[11px] text-cyan-400">
+                  Filtered to{" "}
+                  {filter === "morning"
+                    ? "Morning Training (PT + Class)"
+                    : filter === "evening"
+                    ? "Evening Training (PT)"
+                    : "All Personal Training & Class"}{" "}
+                  •{" "}
+                  <a
+                    href={buildFilterHref({ filter: "all" })}
+                    className="underline"
+                  >
+                    Show all
+                  </a>
+                </p>
+              )}
+            </div>
             <form method="GET" action="/protected" className="flex gap-1.5">
               <input type="hidden" name="period" value={period} />
               <input type="hidden" name="filter" value={filter} />
@@ -3035,6 +3588,10 @@ export default async function ProtectedDashboard({
                     const memberRegNo = memberData?.reg_no
                       ? String(memberData.reg_no)
                       : "";
+                    const badge = getPaymentBadge(
+                      p.payment_type,
+                      p.trainer_shift
+                    );
                     return (
                       <tr
                         key={p.id}
@@ -3049,13 +3606,18 @@ export default async function ProtectedDashboard({
                           </div>
                         </td>
                         <td className="p-3.5">
-                          <div className="font-semibold">
+                          <div className="flex items-center gap-1.5 flex-wrap font-semibold">
                             {memberRegNo && (
-                              <span className="font-mono text-xs text-emerald-400 mr-1.5">
+                              <span className="font-mono text-xs text-emerald-400">
                                 #{memberRegNo}
                               </span>
                             )}
-                            {String(memberData?.full_name || "Member")}
+                            <span>{String(memberData?.full_name || "Member")}</span>
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
                           </div>
                           <div className="text-[11px] text-muted-foreground">
                             {String(p.notes || "")}
