@@ -33,6 +33,36 @@ function formatInternationalPhone(rawPhone: string, countryCode = "92") {
   return `${countryCode}${trimmed}`;
 }
 
+function buildWelcomeMessage(
+  gymName: string,
+  memberName: string,
+  joinDate: string,
+  expiryDate: string
+) {
+  return [
+    `Assalam-o-Alaikum *${memberName}*!`,
+    `Welcome to *${gymName}*! Your membership has been successfully registered.`,
+    ``,
+    `Joining Date: ${joinDate}`,
+    `Valid Until: ${expiryDate}`,
+    ``,
+    `*IMPORTANT NOTES / GYM RULES:*`,
+    `1. Smoking and food is strictly not allowed in the premises.`,
+    `2. Weights should return to rack after use.`,
+    `3. Don't drop the weights on the floor.`,
+    `4. Dress should be appropriate for gym.`,
+    `5. Useless sittings not allowed.`,
+    `6. Friends and kids not allowed.`,
+    `7. Fee should be paid before and till your joining date.`,
+    `8. Person is responsible for any damage and loss.`,
+    `9. Membership rights are reserved.`,
+    `10. Paid fee is not refundable and adjustable.`,
+    `11. Kids and friends not allowed in game area.`,
+    ``,
+    `Thank you for joining *${gymName}*!`,
+  ].join("\n");
+}
+
 export default async function ProtectedDashboard({
   searchParams,
 }: {
@@ -50,6 +80,10 @@ export default async function ProtectedDashboard({
     editGym?: string;
     gateStatus?: "granted" | "denied";
     gateMsg?: string;
+    welcomeName?: string;
+    welcomePhone?: string;
+    welcomeJoin?: string;
+    welcomeExpiry?: string;
   }>;
 }) {
   const {
@@ -66,6 +100,10 @@ export default async function ProtectedDashboard({
     editGym = "",
     gateStatus,
     gateMsg,
+    welcomeName = "",
+    welcomePhone = "",
+    welcomeJoin = "",
+    welcomeExpiry = "",
   } = await searchParams;
 
   const supabase = await createClient();
@@ -305,7 +343,7 @@ export default async function ProtectedDashboard({
     supabase
       .from("members")
       .select(
-        "id, full_name, phone, plan_id, join_date, expiry_date, due_amount, plans(id, name, duration_days, price)"
+        "id, full_name, father_husband_name, cnic, gender, phone, emergency_contact, address, plan_id, join_date, expiry_date, due_amount, plans(id, name, duration_days, price)"
       )
       .eq("gym_id", gymId)
       .order("expiry_date", { ascending: true }),
@@ -434,7 +472,8 @@ export default async function ProtectedDashboard({
     const matchesSearch =
       !q ||
       (m.full_name || "").toLowerCase().includes(q.toLowerCase()) ||
-      (m.phone || "").includes(q);
+      (m.phone || "").includes(q) ||
+      (m.cnic || "").includes(q);
     if (!matchesSearch) return false;
     if (filter === "paid_period") {
       return paidMemberIdsInPeriod.has(m.id);
@@ -463,7 +502,8 @@ export default async function ProtectedDashboard({
     const lower = inactQ.trim().toLowerCase();
     return (
       (m.full_name || "").toLowerCase().includes(lower) ||
-      (m.phone || "").toLowerCase().includes(lower)
+      (m.phone || "").toLowerCase().includes(lower) ||
+      (m.cnic || "").toLowerCase().includes(lower)
     );
   });
 
@@ -543,12 +583,18 @@ export default async function ProtectedDashboard({
 
   async function addMember(formData: FormData) {
     "use server";
-    let errorRedirectUrl: string | null = null;
+    let redirectUrl: string | null = null;
 
     try {
       const supabase = await createClient();
       const targetGymId = formData.get("gym_id") as string;
       const planId = (formData.get("plan_id") as string) || null;
+      const fullName = ((formData.get("full_name") as string) || "").trim();
+      const fatherHusbandName = ((formData.get("father_husband_name") as string) || "").trim();
+      const cnic = ((formData.get("cnic") as string) || "").trim();
+      const gender = ((formData.get("gender") as string) || "Male").trim();
+      const emergencyContact = ((formData.get("emergency_contact") as string) || "").trim();
+      const address = ((formData.get("address") as string) || "").trim();
       const rawJoinDate = (formData.get("join_date") as string) || "";
       const rawAdmissionFee = (formData.get("admission_fee") as string) || "";
       const admissionStatus =
@@ -605,8 +651,13 @@ export default async function ProtectedDashboard({
         .insert({
           gym_id: targetGymId,
           plan_id: planId,
-          full_name: formData.get("full_name") as string,
+          full_name: fullName,
+          father_husband_name: fatherHusbandName || null,
+          cnic: cnic || null,
+          gender: gender || null,
           phone: formattedPhone ? `+${formattedPhone}` : rawPhone,
+          emergency_contact: emergencyContact || null,
+          address: address || null,
           join_date: joinDateStr,
           expiry_date: expiryDateStr,
           due_amount: dueAmount,
@@ -615,7 +666,7 @@ export default async function ProtectedDashboard({
         .select("id");
 
       if (memberError) {
-        errorRedirectUrl = `/protected?error=${encodeURIComponent(memberError.message)}`;
+        redirectUrl = `/protected?error=${encodeURIComponent(memberError.message)}`;
       } else {
         const newMemberId = insertedMembers?.[0]?.id;
         if (newMemberId && feePaid > 0) {
@@ -637,20 +688,29 @@ export default async function ProtectedDashboard({
           });
 
           if (payError) {
-            errorRedirectUrl = `/protected?error=${encodeURIComponent(payError.message)}`;
+            redirectUrl = `/protected?error=${encodeURIComponent(payError.message)}`;
           }
+        }
+
+        if (!redirectUrl && formattedPhone) {
+          redirectUrl = `/protected?welcomeName=${encodeURIComponent(
+            fullName
+          )}&welcomePhone=${encodeURIComponent(
+            formattedPhone
+          )}&welcomeJoin=${encodeURIComponent(
+            joinDateStr
+          )}&welcomeExpiry=${encodeURIComponent(expiryDateStr)}`;
         }
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to register member";
-      errorRedirectUrl = `/protected?error=${encodeURIComponent(msg)}`;
-    }
-
-    if (errorRedirectUrl) {
-      redirect(errorRedirectUrl);
+      redirectUrl = `/protected?error=${encodeURIComponent(msg)}`;
     }
 
     revalidatePath("/protected");
+    if (redirectUrl) {
+      redirect(redirectUrl);
+    }
   }
 
   async function clearDue(formData: FormData) {
@@ -725,7 +785,12 @@ export default async function ProtectedDashboard({
       .from("members")
       .update({
         full_name: formData.get("full_name") as string,
+        father_husband_name: ((formData.get("father_husband_name") as string) || "").trim() || null,
+        cnic: ((formData.get("cnic") as string) || "").trim() || null,
+        gender: ((formData.get("gender") as string) || "").trim() || null,
         phone: formData.get("phone") as string,
+        emergency_contact: ((formData.get("emergency_contact") as string) || "").trim() || null,
+        address: ((formData.get("address") as string) || "").trim() || null,
         plan_id: planId,
         expiry_date: formData.get("expiry_date") as string,
         due_amount: Number(formData.get("due_amount") || 0),
@@ -844,6 +909,39 @@ export default async function ProtectedDashboard({
       {errorMessage && (
         <div className="p-3.5 text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl">
           <strong>Error:</strong> {errorMessage}
+        </div>
+      )}
+
+      {/* 1-Click Welcome Message + Gym Rules Banner right after registering a member */}
+      {welcomeName && welcomePhone && (
+        <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/15 backdrop-blur-md flex flex-wrap justify-between items-center gap-3">
+          <div className="text-sm text-emerald-300">
+            <strong>{welcomeName}</strong> registered successfully! Send the{" "}
+            <strong>Welcome Message & Important Notes</strong> on WhatsApp:
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={`https://wa.me/${welcomePhone}?text=${encodeURIComponent(
+                buildWelcomeMessage(
+                  String(gym.name || "Burn Lab Gym"),
+                  welcomeName,
+                  welcomeJoin || todayStr,
+                  welcomeExpiry || todayStr
+                )
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="px-4 py-2 text-xs font-bold bg-emerald-500 text-zinc-950 rounded-lg hover:opacity-95 shadow-md"
+            >
+              Send Welcome + Rules on WhatsApp
+            </a>
+            <a
+              href="/protected"
+              className="px-3 py-2 text-xs border border-emerald-500/30 rounded-lg hover:bg-muted"
+            >
+              Dismiss
+            </a>
+          </div>
         </div>
       )}
 
@@ -995,7 +1093,7 @@ export default async function ProtectedDashboard({
         )}
       </div>
 
-      {/* Period Filter + Single Calendar Picker + Collection Health Bar (Owner only sees bar) */}
+      {/* Period Filter + Single Calendar Picker + Collection Health Bar */}
       <div className="rounded-xl border bg-card/60 backdrop-blur-md p-4 space-y-3.5 shadow-sm">
         <div className="flex flex-wrap justify-between items-center gap-3">
           <div className="text-sm">
@@ -1026,7 +1124,7 @@ export default async function ProtectedDashboard({
           </div>
         </div>
 
-        {/* Single Calendar Picker (Date / Month + Today) */}
+        {/* Single Calendar Picker */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-foreground/10">
           <form
             method="GET"
@@ -1114,7 +1212,7 @@ export default async function ProtectedDashboard({
         )}
       </div>
 
-      {/* KPI Cards: Owner sees all 6, Manager only sees Active Now & New Joined */}
+      {/* KPI Cards */}
       <div
         className={`grid grid-cols-2 ${
           isOwner ? "md:grid-cols-6" : "md:grid-cols-2"
@@ -1205,7 +1303,7 @@ export default async function ProtectedDashboard({
         )}
       </div>
 
-      {/* Quick Actions: Owner sees Plans, Register, Expense; Manager sees Plans & Register only */}
+      {/* Quick Actions */}
       <div className={`grid ${isOwner ? "md:grid-cols-3" : "md:grid-cols-2"} gap-5`}>
         {/* 1. Add & Manage Membership Plans */}
         <div className="p-5 border bg-card/75 backdrop-blur-md rounded-xl shadow-sm space-y-3.5">
@@ -1298,7 +1396,7 @@ export default async function ProtectedDashboard({
           )}
         </div>
 
-        {/* 2. Register Member + Manual Date + Admission Fee */}
+        {/* 2. Register Member + Full Profile Details */}
         <div className="p-5 border border-emerald-500/30 bg-card/80 backdrop-blur-md rounded-xl shadow-md space-y-3.5">
           <div className="flex items-center gap-2">
             <span className="h-6 w-6 rounded-md bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xs font-bold">
@@ -1306,8 +1404,9 @@ export default async function ProtectedDashboard({
             </span>
             <h2 className="text-base font-bold">Register Member & Fee</h2>
           </div>
-          <form action={addMember} className="space-y-3">
+          <form action={addMember} className="space-y-2.5">
             <input type="hidden" name="gym_id" value={gymId} />
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
@@ -1322,7 +1421,46 @@ export default async function ProtectedDashboard({
               </div>
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
-                  Registration Date *
+                  Father / Husband Name
+                </label>
+                <input
+                  name="father_husband_name"
+                  placeholder="e.g. Muhammad Hussain"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  CNIC
+                </label>
+                <input
+                  name="cnic"
+                  placeholder="35202-1234567-1"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Gender
+                </label>
+                <select
+                  name="gender"
+                  defaultValue="Male"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm"
+                >
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Date of Joining *
                 </label>
                 <input
                   name="join_date"
@@ -1332,11 +1470,21 @@ export default async function ProtectedDashboard({
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">
+                  Emergency Contact
+                </label>
+                <input
+                  name="emergency_contact"
+                  placeholder="0300 8452512"
+                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
             </div>
 
             <div>
               <label className="block text-[11px] text-muted-foreground mb-1">
-                WhatsApp Phone Number *
+                Mobile / WhatsApp Number *
               </label>
               <div className="flex gap-2">
                 <select
@@ -1357,6 +1505,17 @@ export default async function ProtectedDashboard({
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-muted-foreground mb-1">
+                Address
+              </label>
+              <input
+                name="address"
+                placeholder="House #, Block, Society / City"
+                className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              />
             </div>
 
             <div className="grid grid-cols-3 gap-2">
@@ -1583,7 +1742,7 @@ export default async function ProtectedDashboard({
             <input
               name="q"
               defaultValue={q}
-              placeholder="Search name or phone..."
+              placeholder="Search name, phone, CNIC..."
               className="px-3 py-1.5 text-sm border rounded-lg bg-background/80 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
             />
             <button
@@ -1599,7 +1758,7 @@ export default async function ProtectedDashboard({
           <table className="w-full text-sm text-left">
             <thead className="border-b bg-muted/20 text-xs uppercase text-muted-foreground">
               <tr>
-                <th className="p-3.5">Name</th>
+                <th className="p-3.5">Name / Profile</th>
                 <th className="p-3.5">Phone</th>
                 <th className="p-3.5">Plan</th>
                 <th className="p-3.5">Joined</th>
@@ -1630,19 +1789,53 @@ export default async function ProtectedDashboard({
                         <td colSpan={8} className="p-3">
                           <form
                             action={updateMember}
-                            className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center"
+                            className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center"
                           >
                             <input type="hidden" name="member_id" value={m.id} />
                             <input
                               name="full_name"
                               defaultValue={m.full_name}
                               required
+                              placeholder="Full Name"
                               className="p-1.5 text-xs border rounded-lg bg-background"
                             />
+                            <input
+                              name="father_husband_name"
+                              defaultValue={m.father_husband_name || ""}
+                              placeholder="Father / Husband Name"
+                              className="p-1.5 text-xs border rounded-lg bg-background"
+                            />
+                            <input
+                              name="cnic"
+                              defaultValue={m.cnic || ""}
+                              placeholder="CNIC"
+                              className="p-1.5 text-xs border rounded-lg bg-background"
+                            />
+                            <select
+                              name="gender"
+                              defaultValue={m.gender || "Male"}
+                              className="p-1.5 text-xs border rounded-lg bg-background"
+                            >
+                              <option value="Male">Male</option>
+                              <option value="Female">Female</option>
+                            </select>
                             <input
                               name="phone"
                               defaultValue={m.phone}
                               required
+                              placeholder="Phone"
+                              className="p-1.5 text-xs border rounded-lg bg-background"
+                            />
+                            <input
+                              name="emergency_contact"
+                              defaultValue={m.emergency_contact || ""}
+                              placeholder="Emergency Contact"
+                              className="p-1.5 text-xs border rounded-lg bg-background"
+                            />
+                            <input
+                              name="address"
+                              defaultValue={m.address || ""}
+                              placeholder="Address"
                               className="p-1.5 text-xs border rounded-lg bg-background"
                             />
                             <select
@@ -1671,7 +1864,7 @@ export default async function ProtectedDashboard({
                               placeholder="Due Rs"
                               className="p-1.5 text-xs border rounded-lg bg-background"
                             />
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 sm:col-span-2">
                               <SubmitButton
                                 pendingText="Saving..."
                                 className="px-3 py-1.5 text-xs font-semibold bg-emerald-500 text-zinc-950 rounded-lg"
@@ -1696,12 +1889,17 @@ export default async function ProtectedDashboard({
                       key={m.id}
                       className="border-b hover:bg-muted/20 transition-colors"
                     >
-                      <td className="p-3.5 font-semibold">
-                        <div className="flex items-center gap-2 flex-wrap">
+                      <td className="p-3.5">
+                        <div className="flex items-center gap-2 flex-wrap font-semibold">
                           <span>{m.full_name}</span>
+                          {m.gender && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-muted text-muted-foreground">
+                              {m.gender}
+                            </span>
+                          )}
                           {paidMemberIdsInPeriod.has(m.id) && (
                             <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
-                              Paid in {periodLabel}
+                              Paid
                             </span>
                           )}
                           {isExpiringInTwoDays && (
@@ -1710,8 +1908,22 @@ export default async function ProtectedDashboard({
                             </span>
                           )}
                         </div>
+                        {(m.father_husband_name || m.cnic || m.address) && (
+                          <div className="text-[11px] text-muted-foreground mt-0.5 space-x-2">
+                            {m.father_husband_name && <span>S/O: {m.father_husband_name}</span>}
+                            {m.cnic && <span>• CNIC: {m.cnic}</span>}
+                            {m.address && <span>• {m.address}</span>}
+                          </div>
+                        )}
                       </td>
-                      <td className="p-3.5 text-muted-foreground">{m.phone}</td>
+                      <td className="p-3.5 text-muted-foreground">
+                        <div>{m.phone}</div>
+                        {m.emergency_contact && (
+                          <div className="text-[10px] text-muted-foreground">
+                            Emerg: {m.emergency_contact}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3.5">{planData?.name || "Custom"}</td>
                       <td className="p-3.5 font-mono text-xs text-muted-foreground">
                         {joinStr}
@@ -1826,6 +2038,22 @@ export default async function ProtectedDashboard({
                             + Renew ({planDays}d)
                           </SubmitButton>
                         </form>
+
+                        <a
+                          href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
+                            buildWelcomeMessage(
+                              String(gym.name || "Burn Lab Gym"),
+                              m.full_name,
+                              joinStr,
+                              expStr
+                            )
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs text-teal-400 hover:underline font-semibold"
+                        >
+                          Welcome
+                        </a>
 
                         <a
                           href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
