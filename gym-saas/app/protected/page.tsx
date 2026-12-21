@@ -108,11 +108,11 @@ export default async function ProtectedDashboard({
 
   const supabase = await createClient();
   const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
+    data: { session },
+  } = await supabase.auth.getSession();
+  const user = session?.user;
 
-  if (error || !user) {
+  if (!user) {
     redirect("/auth/login");
   }
 
@@ -134,8 +134,9 @@ export default async function ProtectedDashboard({
     "use server";
     const supabase = await createClient();
     const {
-      data: { user },
-    } = await supabase.auth.getUser();
+      data: { session },
+    } = await supabase.auth.getSession();
+    const user = session?.user;
     if (!user) redirect("/auth/login");
 
     const { data: existingGym } = await supabase
