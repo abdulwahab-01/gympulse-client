@@ -78,13 +78,19 @@ export default async function ProtectedDashboard({
     redirect("/auth/login");
   }
 
+  const userEmail = (user.email || "").trim().toLowerCase();
+
+  // Check if user is Owner OR Manager of a gym
   const { data: gym, error: fetchError } = await supabase
     .from("gyms")
     .select("*")
-    .eq("owner_id", user.id)
+    .or(`owner_id.eq.${user.id},manager_email.eq.${userEmail}`)
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
+
+  const isOwner = gym ? gym.owner_id === user.id : true;
+  const isManager = !isOwner;
 
   async function createGym(formData: FormData) {
     "use server";
@@ -280,7 +286,7 @@ export default async function ProtectedDashboard({
     periodLabel = `Year ${curY}`;
   }
 
-  // Updated: 2 days before expiry reminder window
+  // 2 days before expiry reminder window
   const twoDaysFromNow = new Date(pktNow.getTime() + 2 * 24 * 60 * 60 * 1000);
   const twoDaysStr = twoDaysFromNow.toISOString().split("T")[0];
 
@@ -312,14 +318,16 @@ export default async function ProtectedDashboard({
       .order("paid_on", { ascending: false })
       .order("created_at", { ascending: false })
       .limit(200),
-    supabase
-      .from("expenses")
-      .select("id, title, category, amount, expense_date")
-      .eq("gym_id", gymId)
-      .gte("expense_date", periodStart)
-      .lte("expense_date", periodEnd)
-      .order("expense_date", { ascending: false })
-      .limit(200),
+    isOwner
+      ? supabase
+          .from("expenses")
+          .select("id, title, category, amount, expense_date")
+          .eq("gym_id", gymId)
+          .gte("expense_date", periodStart)
+          .lte("expense_date", periodEnd)
+          .order("expense_date", { ascending: false })
+          .limit(200)
+      : Promise.resolve({ data: [] }),
     supabase
       .from("check_ins")
       .select("member_id")
@@ -466,6 +474,9 @@ export default async function ProtectedDashboard({
     const newName = (formData.get("name") as string) || "";
     const newPhone = (formData.get("phone") as string) || "";
     const newAddress = (formData.get("address") as string) || "";
+    const newManagerEmail = ((formData.get("manager_email") as string) || "")
+      .trim()
+      .toLowerCase();
 
     const { error: updateError } = await supabase
       .from("gyms")
@@ -473,6 +484,7 @@ export default async function ProtectedDashboard({
         name: newName.trim(),
         phone: newPhone.trim(),
         address: newAddress.trim(),
+        manager_email: newManagerEmail || null,
       })
       .eq("id", targetGymId);
 
@@ -852,13 +864,13 @@ export default async function ProtectedDashboard({
 
       {/* Frosted Glass Gym Club Hero Banner */}
       <div className="relative overflow-hidden rounded-xl border border-emerald-500/20 bg-card/70 backdrop-blur-md p-5 shadow-lg">
-        {editGym === "1" ? (
+        {isOwner && editGym === "1" ? (
           <form action={updateGymDetails} className="space-y-3">
             <input type="hidden" name="gym_id" value={gymId} />
             <div className="text-xs font-semibold uppercase tracking-wider text-emerald-500">
-              Edit Gym Profile
+              Edit Gym Profile & Manager Access
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[11px] text-muted-foreground mb-1">
                   Gym Name *
@@ -890,6 +902,18 @@ export default async function ProtectedDashboard({
                   className="w-full p-2 border rounded-lg bg-background/80 text-sm"
                 />
               </div>
+              <div>
+                <label className="block text-[11px] text-emerald-400 font-medium mb-1">
+                  Manager Login Email (Optional)
+                </label>
+                <input
+                  name="manager_email"
+                  type="email"
+                  defaultValue={gym.manager_email || ""}
+                  placeholder="manager@gym.com"
+                  className="w-full p-2 border border-emerald-500/40 rounded-lg bg-background/80 text-sm"
+                />
+              </div>
             </div>
             <div className="flex gap-2">
               <SubmitButton
@@ -911,7 +935,7 @@ export default async function ProtectedDashboard({
             <div className="space-y-1">
               <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-500">
                 <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                Live Club Operations
+                {isManager ? "Manager Portal (Limited Access)" : "Live Club Operations"}
               </div>
               <div className="flex items-center gap-3">
                 <img
@@ -922,38 +946,47 @@ export default async function ProtectedDashboard({
                 <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
                   {gym.name}
                 </h1>
-                <a
-                  href="/protected?editGym=1"
-                  className="px-2.5 py-1 text-[11px] font-medium border rounded-lg bg-background/60 hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  Edit Gym
-                </a>
+                {isOwner && (
+                  <a
+                    href="/protected?editGym=1"
+                    className="px-2.5 py-1 text-[11px] font-medium border rounded-lg bg-background/60 hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    Edit Gym / Manager
+                  </a>
+                )}
               </div>
               <p className="text-xs sm:text-sm text-muted-foreground">
                 {gym.address} • {gym.phone}
+                {isOwner && gym.manager_email && (
+                  <span className="ml-2 text-emerald-400">
+                    • Manager: {gym.manager_email}
+                  </span>
+                )}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
               <ThemeSwitcher />
-              <form action={toggleBiometric}>
-                <input type="hidden" name="gym_id" value={gymId} />
-                <input
-                  type="hidden"
-                  name="biometric_enabled"
-                  value={String(Boolean(gym.biometric_enabled))}
-                />
-                <SubmitButton
-                  pendingText="Switching..."
-                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-                    gym.biometric_enabled
-                      ? "bg-blue-500/15 border-blue-500/40 text-blue-400"
-                      : "bg-muted/60 hover:bg-muted text-muted-foreground"
-                  }`}
-                >
-                  Biometric Gate: {gym.biometric_enabled ? "ON (Pro)" : "OFF (Standard)"}
-                </SubmitButton>
-              </form>
+              {isOwner && (
+                <form action={toggleBiometric}>
+                  <input type="hidden" name="gym_id" value={gymId} />
+                  <input
+                    type="hidden"
+                    name="biometric_enabled"
+                    value={String(Boolean(gym.biometric_enabled))}
+                  />
+                  <SubmitButton
+                    pendingText="Switching..."
+                    className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                      gym.biometric_enabled
+                        ? "bg-blue-500/15 border-blue-500/40 text-blue-400"
+                        : "bg-muted/60 hover:bg-muted text-muted-foreground"
+                    }`}
+                  >
+                    Biometric Gate: {gym.biometric_enabled ? "ON (Pro)" : "OFF (Standard)"}
+                  </SubmitButton>
+                </form>
+              )}
               <div className="px-3 py-1.5 rounded-lg bg-background/70 border text-xs text-muted-foreground">
                 Date: <strong className="text-foreground">{todayStr}</strong>
               </div>
@@ -962,7 +995,7 @@ export default async function ProtectedDashboard({
         )}
       </div>
 
-      {/* Period Filter + Single Calendar Picker + Collection Health Bar */}
+      {/* Period Filter + Single Calendar Picker + Collection Health Bar (Owner only sees bar) */}
       <div className="rounded-xl border bg-card/60 backdrop-blur-md p-4 space-y-3.5 shadow-sm">
         <div className="flex flex-wrap justify-between items-center gap-3">
           <div className="text-sm">
@@ -1059,28 +1092,34 @@ export default async function ProtectedDashboard({
           </div>
         </div>
 
-        {/* Visual Fee Collection Progress Bar */}
-        <div className="space-y-1.5 pt-1">
-          <div className="flex justify-between text-[11px] text-muted-foreground">
-            <span>Fee Collection Rate ({collectionRate}% collected)</span>
-            <span>
-              Rs. {totalCollections.toLocaleString()} collected / Rs.{" "}
-              {totalBilled.toLocaleString()} total billed
-            </span>
+        {/* Visual Fee Collection Progress Bar (Owner Only) */}
+        {isOwner && (
+          <div className="space-y-1.5 pt-1">
+            <div className="flex justify-between text-[11px] text-muted-foreground">
+              <span>Fee Collection Rate ({collectionRate}% collected)</span>
+              <span>
+                Rs. {totalCollections.toLocaleString()} collected / Rs.{" "}
+                {totalBilled.toLocaleString()} total billed
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-500"
+                style={{
+                  width: `${Math.min(100, Math.max(0, collectionRate))}%`,
+                }}
+              />
+            </div>
           </div>
-          <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-500"
-              style={{
-                width: `${Math.min(100, Math.max(0, collectionRate))}%`,
-              }}
-            />
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* Owner Financial & Operations KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-6 gap-3.5">
+      {/* KPI Cards: Owner sees all 6, Manager only sees Active Now & New Joined */}
+      <div
+        className={`grid grid-cols-2 ${
+          isOwner ? "md:grid-cols-6" : "md:grid-cols-2"
+        } gap-3.5`}
+      >
         <div className="p-4 border border-t-2 border-t-zinc-400 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 transition-all">
           <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
             Active Now
@@ -1106,64 +1145,68 @@ export default async function ProtectedDashboard({
           </p>
         </a>
 
-        <div className="p-4 border border-t-2 border-t-emerald-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 transition-all">
-          <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-            Collections
-          </p>
-          <p className="text-xl font-extrabold mt-1 text-emerald-500">
-            Rs. {totalCollections.toLocaleString()}
-          </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            Cash received
-          </p>
-        </div>
+        {isOwner && (
+          <>
+            <div className="p-4 border border-t-2 border-t-emerald-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 transition-all">
+              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                Collections
+              </p>
+              <p className="text-xl font-extrabold mt-1 text-emerald-500">
+                Rs. {totalCollections.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Cash received
+              </p>
+            </div>
 
-        <a
-          href={`/protected?period=${period}&filter=dues${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
-          className="p-4 border border-t-2 border-t-amber-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 hover:border-amber-500/60 transition-all"
-        >
-          <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-            Total Dues
-          </p>
-          <p className="text-xl font-extrabold mt-1 text-amber-500">
-            Rs. {totalDues.toLocaleString()}
-          </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            Pending recovery
-          </p>
-        </a>
+            <a
+              href={`/protected?period=${period}&filter=dues${month ? `&month=${month}` : ""}${from ? `&from=${from}` : ""}${to ? `&to=${to}` : ""}`}
+              className="p-4 border border-t-2 border-t-amber-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 hover:border-amber-500/60 transition-all"
+            >
+              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                Total Dues
+              </p>
+              <p className="text-xl font-extrabold mt-1 text-amber-500">
+                Rs. {totalDues.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Pending recovery
+              </p>
+            </a>
 
-        <div className="p-4 border border-t-2 border-t-rose-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 transition-all">
-          <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-            Expenses
-          </p>
-          <p className="text-xl font-extrabold mt-1 text-rose-500">
-            Rs. {totalExpenses.toLocaleString()}
-          </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            Gym overhead
-          </p>
-        </div>
+            <div className="p-4 border border-t-2 border-t-rose-500 bg-card/70 backdrop-blur-md rounded-xl hover:-translate-y-0.5 transition-all">
+              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                Expenses
+              </p>
+              <p className="text-xl font-extrabold mt-1 text-rose-500">
+                Rs. {totalExpenses.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Gym overhead
+              </p>
+            </div>
 
-        <div className="p-4 border border-t-2 border-t-teal-400 bg-emerald-500/5 backdrop-blur-md rounded-xl hover:-translate-y-0.5 transition-all">
-          <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-            Net Profit
-          </p>
-          <p
-            className={`text-xl font-extrabold mt-1 ${
-              netProfit >= 0 ? "text-emerald-400" : "text-rose-500"
-            }`}
-          >
-            Rs. {netProfit.toLocaleString()}
-          </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            After expenses
-          </p>
-        </div>
+            <div className="p-4 border border-t-2 border-t-teal-400 bg-emerald-500/5 backdrop-blur-md rounded-xl hover:-translate-y-0.5 transition-all">
+              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                Net Profit
+              </p>
+              <p
+                className={`text-xl font-extrabold mt-1 ${
+                  netProfit >= 0 ? "text-emerald-400" : "text-rose-500"
+                }`}
+              >
+                Rs. {netProfit.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                After expenses
+              </p>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* Three-Column Quick Actions: Plans, Register Member, Log Expense */}
-      <div className="grid md:grid-cols-3 gap-5">
+      {/* Quick Actions: Owner sees Plans, Register, Expense; Manager sees Plans & Register only */}
+      <div className={`grid ${isOwner ? "md:grid-cols-3" : "md:grid-cols-2"} gap-5`}>
         {/* 1. Add & Manage Membership Plans */}
         <div className="p-5 border bg-card/75 backdrop-blur-md rounded-xl shadow-sm space-y-3.5">
           <div className="flex items-center gap-2">
@@ -1237,15 +1280,17 @@ export default async function ProtectedDashboard({
                         ({p.duration_days}d • Rs. {Number(p.price).toLocaleString()})
                       </span>
                     </span>
-                    <form action={deletePlan} className="inline ml-2 shrink-0">
-                      <input type="hidden" name="plan_id" value={p.id} />
-                      <SubmitButton
-                        pendingText="..."
-                        className="text-muted-foreground hover:text-rose-500 font-bold px-1"
-                      >
-                        ×
-                      </SubmitButton>
-                    </form>
+                    {isOwner && (
+                      <form action={deletePlan} className="inline ml-2 shrink-0">
+                        <input type="hidden" name="plan_id" value={p.id} />
+                        <SubmitButton
+                          pendingText="..."
+                          className="text-muted-foreground hover:text-rose-500 font-bold px-1"
+                        >
+                          ×
+                        </SubmitButton>
+                      </form>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1253,7 +1298,7 @@ export default async function ProtectedDashboard({
           )}
         </div>
 
-        {/* 2. Register Member + Manual Date + Admission Fee (Paid vs Due) */}
+        {/* 2. Register Member + Manual Date + Admission Fee */}
         <div className="p-5 border border-emerald-500/30 bg-card/80 backdrop-blur-md rounded-xl shadow-md space-y-3.5">
           <div className="flex items-center gap-2">
             <span className="h-6 w-6 rounded-md bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xs font-bold">
@@ -1391,78 +1436,80 @@ export default async function ProtectedDashboard({
           </form>
         </div>
 
-        {/* 3. Log Gym Expense (with Calendar Date Picker) */}
-        <div className="p-5 border bg-card/75 backdrop-blur-md rounded-xl shadow-sm space-y-3.5">
-          <div className="flex items-center gap-2">
-            <span className="h-6 w-6 rounded-md bg-rose-500/15 text-rose-400 flex items-center justify-center text-xs font-bold">
-              3
-            </span>
-            <h2 className="text-base font-bold">Log Gym Expense</h2>
+        {/* 3. Log Gym Expense (Owner Only) */}
+        {isOwner && (
+          <div className="p-5 border bg-card/75 backdrop-blur-md rounded-xl shadow-sm space-y-3.5">
+            <div className="flex items-center gap-2">
+              <span className="h-6 w-6 rounded-md bg-rose-500/15 text-rose-400 flex items-center justify-center text-xs font-bold">
+                3
+              </span>
+              <h2 className="text-base font-bold">Log Gym Expense</h2>
+            </div>
+            <form action={addExpense} className="space-y-3">
+              <input type="hidden" name="gym_id" value={gymId} />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-muted-foreground mb-1">
+                    Expense Title *
+                  </label>
+                  <input
+                    name="title"
+                    required
+                    placeholder="e.g. Trainer Salary, Rent"
+                    className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-muted-foreground mb-1">
+                    Expense Date *
+                  </label>
+                  <input
+                    name="expense_date"
+                    type="date"
+                    defaultValue={todayStr}
+                    required
+                    className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-muted-foreground mb-1">
+                    Category
+                  </label>
+                  <select
+                    name="category"
+                    className="w-full p-2 border rounded-lg bg-background/80 text-sm"
+                  >
+                    <option value="Utilities">Utilities / Bill</option>
+                    <option value="Rent">Rent</option>
+                    <option value="Salary">Staff / Trainer Salary</option>
+                    <option value="Maintenance">Equipment / AC</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-muted-foreground mb-1">
+                    Amount (Rs.) *
+                  </label>
+                  <input
+                    name="amount"
+                    type="number"
+                    required
+                    placeholder="2000"
+                    className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                  />
+                </div>
+              </div>
+              <SubmitButton
+                pendingText="Recording..."
+                className="w-full py-2.5 bg-rose-500/15 text-rose-400 border border-rose-500/30 rounded-lg text-sm font-semibold hover:bg-rose-500/25 transition-colors"
+              >
+                + Record Expense
+              </SubmitButton>
+            </form>
           </div>
-          <form action={addExpense} className="space-y-3">
-            <input type="hidden" name="gym_id" value={gymId} />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  Expense Title *
-                </label>
-                <input
-                  name="title"
-                  required
-                  placeholder="e.g. Trainer Salary, Rent"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  Expense Date *
-                </label>
-                <input
-                  name="expense_date"
-                  type="date"
-                  defaultValue={todayStr}
-                  required
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  Category
-                </label>
-                <select
-                  name="category"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm"
-                >
-                  <option value="Utilities">Utilities / Bill</option>
-                  <option value="Rent">Rent</option>
-                  <option value="Salary">Staff / Trainer Salary</option>
-                  <option value="Maintenance">Equipment / AC</option>
-                  <option value="Other">Other</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-muted-foreground mb-1">
-                  Amount (Rs.) *
-                </label>
-                <input
-                  name="amount"
-                  type="number"
-                  required
-                  placeholder="2000"
-                  className="w-full p-2 border rounded-lg bg-background/80 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
-                />
-              </div>
-            </div>
-            <SubmitButton
-              pendingText="Recording..."
-              className="w-full py-2.5 bg-rose-500/15 text-rose-400 border border-rose-500/30 rounded-lg text-sm font-semibold hover:bg-rose-500/25 transition-colors"
-            >
-              + Record Expense
-            </SubmitButton>
-          </form>
-        </div>
+        )}
       </div>
 
       {/* 4. Active & Period-Paid Members Directory */}
@@ -1816,19 +1863,21 @@ export default async function ProtectedDashboard({
                           Edit
                         </a>
 
-                        <form action={deleteMember} className="inline">
-                          <input
-                            type="hidden"
-                            name="member_id"
-                            value={m.id}
-                          />
-                          <SubmitButton
-                            pendingText="..."
-                            className="text-xs text-rose-500 hover:underline"
-                          >
-                            Delete
-                          </SubmitButton>
-                        </form>
+                        {isOwner && (
+                          <form action={deleteMember} className="inline">
+                            <input
+                              type="hidden"
+                              name="member_id"
+                              value={m.id}
+                            />
+                            <SubmitButton
+                              pendingText="..."
+                              className="text-xs text-rose-500 hover:underline"
+                            >
+                              Delete
+                            </SubmitButton>
+                          </form>
+                        )}
                       </td>
                     </tr>
                   );
@@ -2004,19 +2053,21 @@ export default async function ProtectedDashboard({
                           Edit
                         </a>
 
-                        <form action={deleteMember} className="inline">
-                          <input
-                            type="hidden"
-                            name="member_id"
-                            value={m.id}
-                          />
-                          <SubmitButton
-                            pendingText="..."
-                            className="text-xs text-rose-500 hover:underline"
-                          >
-                            Delete
-                          </SubmitButton>
-                        </form>
+                        {isOwner && (
+                          <form action={deleteMember} className="inline">
+                            <input
+                              type="hidden"
+                              name="member_id"
+                              value={m.id}
+                            />
+                            <SubmitButton
+                              pendingText="..."
+                              className="text-xs text-rose-500 hover:underline"
+                            >
+                              Delete
+                            </SubmitButton>
+                          </form>
+                        )}
                       </td>
                     </tr>
                   );
@@ -2036,8 +2087,8 @@ export default async function ProtectedDashboard({
         </div>
       </div>
 
-      {/* Two-Column Owner Ledgers: Auto-Generated Invoices & Gym Expenses */}
-      <div className="grid md:grid-cols-2 gap-6">
+      {/* Owner Ledgers: Invoices (Both) & Gym Expenses (Owner Only) */}
+      <div className={`grid ${isOwner ? "md:grid-cols-2" : "grid-cols-1"} gap-6`}>
         {/* Fee Receipts & Auto Invoices Ledger */}
         <div className="border bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
           <div className="p-4 border-b bg-muted/30 flex flex-wrap justify-between items-center gap-2">
@@ -2145,70 +2196,72 @@ export default async function ProtectedDashboard({
           </div>
         </div>
 
-        {/* Expenses Ledger */}
-        <div className="border bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
-          <div className="p-4 border-b bg-muted/30 flex justify-between items-center">
-            <h2 className="font-bold text-base">Expenses ({periodLabel})</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="border-b bg-muted/20 text-xs uppercase text-muted-foreground">
-                <tr>
-                  <th className="p-3.5">Date</th>
-                  <th className="p-3.5">Expense</th>
-                  <th className="p-3.5">Category</th>
-                  <th className="p-3.5">Amount</th>
-                  <th className="p-3.5"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {periodExpenses.length > 0 ? (
-                  periodExpenses.map((e) => (
-                    <tr
-                      key={e.id}
-                      className="border-b hover:bg-muted/20 transition-colors"
-                    >
-                      <td className="p-3.5 font-mono text-xs">
-                        {toDateStr(e.expense_date)}
-                      </td>
-                      <td className="p-3.5 font-semibold">{e.title}</td>
-                      <td className="p-3.5 text-xs text-muted-foreground">
-                        {e.category}
-                      </td>
-                      <td className="p-3.5 text-rose-400 font-bold">
-                        -Rs. {Number(e.amount).toLocaleString()}
-                      </td>
-                      <td className="p-3.5 text-right">
-                        <form action={deleteExpense} className="inline">
-                          <input
-                            type="hidden"
-                            name="expense_id"
-                            value={e.id}
-                          />
-                          <SubmitButton
-                            pendingText="..."
-                            className="text-xs text-muted-foreground hover:text-rose-500"
-                          >
-                            ×
-                          </SubmitButton>
-                        </form>
+        {/* Expenses Ledger (Owner Only) */}
+        {isOwner && (
+          <div className="border bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
+            <div className="p-4 border-b bg-muted/30 flex justify-between items-center">
+              <h2 className="font-bold text-base">Expenses ({periodLabel})</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="border-b bg-muted/20 text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="p-3.5">Date</th>
+                    <th className="p-3.5">Expense</th>
+                    <th className="p-3.5">Category</th>
+                    <th className="p-3.5">Amount</th>
+                    <th className="p-3.5"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {periodExpenses.length > 0 ? (
+                    periodExpenses.map((e) => (
+                      <tr
+                        key={e.id}
+                        className="border-b hover:bg-muted/20 transition-colors"
+                      >
+                        <td className="p-3.5 font-mono text-xs">
+                          {toDateStr(e.expense_date)}
+                        </td>
+                        <td className="p-3.5 font-semibold">{e.title}</td>
+                        <td className="p-3.5 text-xs text-muted-foreground">
+                          {e.category}
+                        </td>
+                        <td className="p-3.5 text-rose-400 font-bold">
+                          -Rs. {Number(e.amount).toLocaleString()}
+                        </td>
+                        <td className="p-3.5 text-right">
+                          <form action={deleteExpense} className="inline">
+                            <input
+                              type="hidden"
+                              name="expense_id"
+                              value={e.id}
+                            />
+                            <SubmitButton
+                              pendingText="..."
+                              className="text-xs text-muted-foreground hover:text-rose-500"
+                            >
+                              ×
+                            </SubmitButton>
+                          </form>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="p-5 text-center text-muted-foreground"
+                      >
+                        No expenses logged in {periodLabel}.
                       </td>
                     </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td
-                      colSpan={5}
-                      className="p-5 text-center text-muted-foreground"
-                    >
-                      No expenses logged in {periodLabel}.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
