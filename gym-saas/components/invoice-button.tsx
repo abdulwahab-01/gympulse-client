@@ -108,7 +108,9 @@ export function InvoiceButton({
             .bold { font-weight: bold; }
             .logo { max-height: 60px; max-width: 140px; object-fit: contain; margin: 0 auto 8px; display: block; }
             .line { border-top: 1px dashed #000; margin: 10px 0; }
-            .row { display: flex; justify-content: space-between; margin: 5px 0; font-size: 13px; }
+            .row { display: flex; justify-content: space-between; gap: 12px; margin: 5px 0; font-size: 13px; }
+            .row span:first-child { flex-shrink: 0; }
+            .row span:last-child { text-align: right; word-break: break-word; }
             .total { font-size: 16px; font-weight: bold; margin-top: 8px; }
             .policy { font-size: 10px; line-height: 1.4; margin-top: 8px; }
             .policy-title { font-weight: bold; text-align: center; margin-bottom: 4px; font-size: 11px; }
@@ -165,16 +167,48 @@ export function InvoiceButton({
   const handleCopyReceiptImage = async () => {
     try {
       const hasRegNo = Boolean(cleanRegNo);
-      const extraH = hasRegNo ? 28 : 0;
-      const canvas = document.createElement("canvas");
+      const regExtraH = hasRegNo ? 28 : 0;
+      const cleanNotes = notes.trim() || "Membership Fee";
       const scale = 2;
       const width = 400;
-      const height = 620 + extraH;
-      canvas.width = width * scale;
-      canvas.height = height * scale;
+
+      const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
+      // Measure wrapped Details lines before resizing (resizing resets ctx)
+      ctx.font = "12px sans-serif";
+      const maxDetailsWidth = 250;
+      const words = cleanNotes.split(/\s+/);
+      const detailLines: string[] = [];
+      let currentLine = "";
+
+      for (const word of words) {
+        const testLine = currentLine ? `${currentLine} ${word}` : word;
+        if (ctx.measureText(testLine).width <= maxDetailsWidth) {
+          currentLine = testLine;
+        } else {
+          if (currentLine) detailLines.push(currentLine);
+          currentLine = word;
+        }
+      }
+      if (currentLine) detailLines.push(currentLine);
+
+      const linesToDraw =
+        detailLines.length > 0 ? detailLines.slice(0, 4) : [cleanNotes];
+      if (detailLines.length > 4) {
+        const last = linesToDraw[3];
+        linesToDraw[3] =
+          last.length > 30 ? `${last.slice(0, 30)}...` : `${last}...`;
+      }
+
+      const lineHeight = 16;
+      const notesExtraH = Math.max(0, linesToDraw.length - 1) * lineHeight;
+      const totalExtraH = regExtraH + notesExtraH;
+      const height = 620 + totalExtraH;
+
+      canvas.width = width * scale;
+      canvas.height = height * scale;
       ctx.scale(scale, scale);
 
       ctx.fillStyle = "#ffffff";
@@ -237,48 +271,60 @@ export function InvoiceButton({
       if (hasRegNo) {
         drawRow("Reg #", cleanRegNo, 188, true);
       }
-      drawRow("Member", memberName, 188 + extraH, true);
-      drawRow("Details", notes.slice(0, 34), 216 + extraH);
+      drawRow("Member", memberName, 188 + regExtraH, true);
+
+      // Wrapped Details rows
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#71717a";
+      ctx.font = "13px sans-serif";
+      ctx.fillText("Details", 28, 216 + regExtraH + yOffset);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#09090b";
+      ctx.font = "12px sans-serif";
+      linesToDraw.forEach((line, idx) => {
+        ctx.fillText(line, width - 28, 216 + regExtraH + idx * lineHeight + yOffset);
+      });
 
       ctx.fillStyle = "#ecfdf5";
-      ctx.fillRect(24, 240 + extraH + yOffset, width - 48, 52);
+      ctx.fillRect(24, 240 + totalExtraH + yOffset, width - 48, 52);
       ctx.textAlign = "left";
       ctx.fillStyle = "#065f46";
       ctx.font = "bold 14px sans-serif";
-      ctx.fillText("AMOUNT PAID", 38, 271 + extraH + yOffset);
+      ctx.fillText("AMOUNT PAID", 38, 271 + totalExtraH + yOffset);
 
       ctx.textAlign = "right";
       ctx.fillStyle = "#059669";
       ctx.font = "bold 20px sans-serif";
-      ctx.fillText(`Rs. ${amount.toLocaleString()}`, width - 38, 273 + extraH + yOffset);
+      ctx.fillText(`Rs. ${amount.toLocaleString()}`, width - 38, 273 + totalExtraH + yOffset);
 
       drawRow(
         "Remaining Balance",
         dueAmount > 0
           ? `Rs. ${dueAmount.toLocaleString()}`
           : "Rs. 0 (Paid in Full)",
-        320 + extraH,
+        320 + totalExtraH,
         true
       );
 
       ctx.fillStyle = "#f4f4f5";
-      ctx.fillRect(24, 344 + extraH + yOffset, width - 48, 162);
+      ctx.fillRect(24, 344 + totalExtraH + yOffset, width - 48, 162);
       ctx.strokeStyle = "#e4e4e7";
-      ctx.strokeRect(24, 344 + extraH + yOffset, width - 48, 162);
+      ctx.strokeRect(24, 344 + totalExtraH + yOffset, width - 48, 162);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#18181b";
       ctx.font = "bold 11px sans-serif";
-      ctx.fillText("IMPORTANT MEMBERSHIP POLICY", width / 2, 366 + extraH + yOffset);
+      ctx.fillText("IMPORTANT MEMBERSHIP POLICY", width / 2, 366 + totalExtraH + yOffset);
 
       ctx.textAlign = "left";
       ctx.fillStyle = "#3f3f46";
       ctx.font = "10.5px sans-serif";
-      ctx.fillText("1. All Membership Fees Are Strictly Non-Refundable.", 36, 390 + extraH + yOffset);
-      ctx.fillText("2. Memberships Are Non-Transferable and Cannot Be", 36, 412 + extraH + yOffset);
-      ctx.fillText("   Transferred to Any Other Person.", 36, 427 + extraH + yOffset);
-      ctx.fillText("3. No Membership Adjustments, Extensions, or Fee", 36, 449 + extraH + yOffset);
-      ctx.fillText("   Adjustments Will Be Allowed.", 36, 464 + extraH + yOffset);
+      ctx.fillText("1. All Membership Fees Are Strictly Non-Refundable.", 36, 390 + totalExtraH + yOffset);
+      ctx.fillText("2. Memberships Are Non-Transferable and Cannot Be", 36, 412 + totalExtraH + yOffset);
+      ctx.fillText("   Transferred to Any Other Person.", 36, 427 + totalExtraH + yOffset);
+      ctx.fillText("3. No Membership Adjustments, Extensions, or Fee", 36, 449 + totalExtraH + yOffset);
+      ctx.fillText("   Adjustments Will Be Allowed.", 36, 464 + totalExtraH + yOffset);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#71717a";
@@ -286,7 +332,7 @@ export function InvoiceButton({
       ctx.fillText(
         `Official Gym Payment Receipt • ${gymName}`,
         width / 2,
-        534 + extraH + yOffset
+        534 + totalExtraH + yOffset
       );
 
       canvas.toBlob(async (blob) => {
@@ -386,9 +432,9 @@ export function InvoiceButton({
                   <span className="font-bold">{memberName}</span>
                 </div>
 
-                <div className="border-t border-dashed border-gray-400 pt-2 flex justify-between">
-                  <span>Details:</span>
-                  <span className="text-right">{notes}</span>
+                <div className="border-t border-dashed border-gray-400 pt-2 flex justify-between gap-3">
+                  <span className="shrink-0">Details:</span>
+                  <span className="text-right break-words">{notes}</span>
                 </div>
                 <div className="flex justify-between text-sm font-bold pt-1">
                   <span>PAID:</span>
