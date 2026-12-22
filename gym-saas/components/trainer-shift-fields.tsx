@@ -54,15 +54,15 @@ export function TrainerShiftFields({
       {(option === "morning_pt" || option === "evening_pt") && (
         <div>
           <label className="block text-[11px] text-muted-foreground mb-1">
-            Personal Training Fee (Rs) —{" "}
+            Personal Training Fee (Rs or Nil) —{" "}
             {option === "morning_pt" ? "Morning Trainer" : "Evening Trainer"}
           </label>
           <input
             name="pt_fee"
             type="text"
-            inputMode="numeric"
+            autoComplete="off"
             defaultValue={defaultAmount}
-            placeholder="e.g. 5000 (or 0 / Nil)"
+            placeholder="e.g. 5000 or Nil"
             className={inputClass}
           />
         </div>
@@ -71,14 +71,14 @@ export function TrainerShiftFields({
       {option === "morning_class" && (
         <div>
           <label className="block text-[11px] text-amber-400 font-medium mb-1">
-            Class Fee (Rs) — Morning Group Class Only
+            Class Fee (Rs or Nil) — Morning Group Class Only
           </label>
           <input
             name="class_fee"
             type="text"
-            inputMode="numeric"
+            autoComplete="off"
             defaultValue={defaultAmount}
-            placeholder="e.g. 2000 (or 0 / Nil)"
+            placeholder="e.g. 2000 or Nil"
             className={inputClass}
           />
         </div>
@@ -86,11 +86,11 @@ export function TrainerShiftFields({
 
       <p className="text-[10px] text-muted-foreground leading-snug">
         {option === "morning_class"
-          ? "Morning Class money counts under Morning Training (excluded from Net Profit)."
+          ? "Type an amount (counts under Morning Training, not Net Profit) or type Nil."
           : option === "morning_pt"
-          ? "Morning PT money counts under Morning Training (excluded from Net Profit)."
+          ? "Type an amount (counts under Morning Training, not Net Profit) or type Nil."
           : option === "evening_pt"
-          ? "Evening PT money counts under Evening Training (excluded from Net Profit)."
+          ? "Type an amount (counts under Evening Training, not Net Profit) or type Nil."
           : "Leave on None if the member is not taking PT or Class."}
       </p>
     </div>
