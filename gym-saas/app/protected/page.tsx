@@ -154,6 +154,77 @@ function buildWelcomeMessage(
   ].join("\n");
 }
 
+function buildFeeReminderMessage({
+  gymName,
+  memberName,
+  expiryDate,
+  dueAmount = 0,
+  mode = "active",
+  daysLeft,
+  paymentAccounts = "",
+}: {
+  gymName: string;
+  memberName: string;
+  expiryDate: string;
+  dueAmount?: number;
+  mode?: "active" | "expiring" | "expired" | "inactive";
+  daysLeft?: number;
+  paymentAccounts?: string;
+}) {
+  const dueLine =
+    dueAmount > 0
+      ? ` Pending balance due: Rs. ${dueAmount.toLocaleString()}.`
+      : "";
+
+  // Regular active members with >2 days left and no dues get a simple validity confirmation
+  if (mode === "active" && dueAmount <= 0) {
+    return [
+      `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} is active and valid until ${expiryDate}.`,
+      ``,
+      `Thank you for training with us!`,
+      `*${gymName}*`,
+    ].join("\n");
+  }
+
+  let statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expires on ${expiryDate}.${dueLine}`;
+  if (mode === "expired") {
+    statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expired on ${expiryDate}.${dueLine}`;
+  } else if (mode === "expiring") {
+    const timingText =
+      daysLeft === 0
+        ? `expires today (${expiryDate})`
+        : daysLeft === 1
+        ? `is going to expire tomorrow (on ${expiryDate})`
+        : `is going to expire in ${daysLeft ?? 2} days (on ${expiryDate})`;
+    statusLine = `Assalam-o-Alaikum ${memberName}, Reminder: Your membership at ${gymName} ${timingText}.${dueLine}`;
+  } else if (mode === "inactive") {
+    statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} is currently inactive${
+      expiryDate ? ` (last valid: ${expiryDate})` : ""
+    }.${dueLine}`;
+  }
+
+  const lines = [
+    statusLine,
+    ``,
+    `Please submit your fee at the reception counter or pay online.`,
+  ];
+
+  const cleanAccounts = paymentAccounts.trim();
+  if (cleanAccounts) {
+    lines.push(``, `*Online Payment Accounts:*`, cleanAccounts);
+  }
+
+  lines.push(
+    ``,
+    `If you pay online, kindly share the payment screenshot here so we can confirm and update your membership.`,
+    ``,
+    `Thank you!`,
+    `*${gymName}*`
+  );
+
+  return lines.join("\n");
+}
+
 function parseOptionalPositiveInt(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -389,6 +460,7 @@ export default async function ProtectedDashboard({
   }
 
   const gymId = String(gym.id);
+  const gymPaymentAccounts = String(gym.payment_accounts || "");
   const now = new Date();
   const pktNow = new Date(now.getTime() + 5 * 60 * 60 * 1000);
   const todayStr = pktNow.toISOString().split("T")[0];
@@ -558,6 +630,16 @@ export default async function ProtectedDashboard({
     );
   };
 
+  const daysUntil = (dateStr: string) => {
+    if (!dateStr) return 999;
+    const [ty, tm, td] = todayStr.split("-").map(Number);
+    const [ey, em, ed] = dateStr.split("-").map(Number);
+    return Math.round(
+      (Date.UTC(ey, em - 1, ed) - Date.UTC(ty, tm - 1, td)) /
+        (1000 * 60 * 60 * 24)
+    );
+  };
+
   const allMembers = members || [];
   const membersById = new Map(allMembers.map((m) => [m.id, m]));
 
@@ -596,9 +678,10 @@ export default async function ProtectedDashboard({
     const jd = toDateStr(m.join_date);
     return jd >= periodStart && jd <= periodEnd;
   }).length;
-  const expiringSoonCount = activeMembersList.filter(
-    (m) => toDateStr(m.expiry_date, "") <= twoDaysStr
-  ).length;
+  const expiringSoonCount = activeMembersList.filter((m) => {
+    const ed = toDateStr(m.expiry_date, "");
+    return ed !== "" && ed <= twoDaysStr;
+  }).length;
 
   const periodPayments = (payments || []).filter((p) => {
     const d = toDateStr(p.paid_on || p.created_at);
@@ -762,7 +845,7 @@ export default async function ProtectedDashboard({
     }
     if (filter === "expiring") {
       const ed = toDateStr(m.expiry_date, "");
-      return m.status !== "inactive" && ed >= todayStr && ed <= twoDaysStr;
+      return m.status !== "inactive" && ed !== "" && ed >= todayStr && ed <= twoDaysStr;
     }
     if (filter === "dues") return Number(m.due_amount || 0) > 0;
     if (filter === "morning") {
@@ -828,6 +911,9 @@ export default async function ProtectedDashboard({
     const newManagerEmail = ((formData.get("manager_email") as string) || "")
       .trim()
       .toLowerCase();
+    const newPaymentAccounts = (
+      (formData.get("payment_accounts") as string) || ""
+    ).trim();
 
     const { error: updateError } = await supabase
       .from("gyms")
@@ -836,6 +922,7 @@ export default async function ProtectedDashboard({
         phone: newPhone.trim(),
         address: newAddress.trim(),
         manager_email: newManagerEmail || null,
+        payment_accounts: newPaymentAccounts || null,
       })
       .eq("id", targetGymId);
 
@@ -999,7 +1086,7 @@ export default async function ProtectedDashboard({
 
       const isOldPtPlan = planType === "Personal Training";
 
-      // 3. Calculate separate Gym, PT, and Morning Class amounts
+      // 3. Calculate separate Gym, PT, and Morning Class amounts (allows typing "Nil")
       let gymPaidTotal = 0;
       let ptPaidTotal = 0;
       let classPaidTotal = 0;
@@ -1031,18 +1118,6 @@ export default async function ProtectedDashboard({
             : Math.max(0, planPrice - planPaid);
 
         if (
-          !isOldPtPlan &&
-          training.mode === "pt" &&
-          ptPaidTotal === 0
-        ) {
-          redirectUrl = `/protected?error=${encodeURIComponent(
-            "Please enter the Personal Training fee amount, or set Personal Training / Class to None."
-          )}`;
-        } else if (training.mode === "class" && classPaidTotal === 0) {
-          redirectUrl = `/protected?error=${encodeURIComponent(
-            "Please enter the Morning Class fee amount, or set Personal Training / Class to None."
-          )}`;
-        } else if (
           !planId &&
           gymPaidTotal === 0 &&
           ptPaidTotal === 0 &&
@@ -1073,14 +1148,28 @@ export default async function ProtectedDashboard({
             .split("T")[0];
         }
 
+        // For active members, only mark trainer_shift/class_enrolled when a fee > 0 was entered
+        const finalShift: string | null =
+          accountStatus === "inactive"
+            ? training.shift || null
+            : ptPaidTotal > 0
+            ? training.shift || "morning"
+            : classPaidTotal > 0
+            ? "morning"
+            : null;
+        const finalClassEnrolled =
+          accountStatus === "inactive"
+            ? training.classEnrolled
+            : classPaidTotal > 0;
+
         const { data: insertedMembers, error: memberError } = await supabase
           .from("members")
           .insert({
             gym_id: targetGymId,
             reg_no: regNo,
             plan_id: planId,
-            trainer_shift: training.shift || null,
-            class_enrolled: training.classEnrolled,
+            trainer_shift: finalShift,
+            class_enrolled: finalClassEnrolled,
             full_name: fullName,
             father_husband_name: fatherHusbandName || null,
             cnic: cnic || null,
@@ -1112,11 +1201,15 @@ export default async function ProtectedDashboard({
                 : "Reg: Nil";
             const trainingTag =
               training.mode === "pt"
-                ? `PT: ${
-                    training.shift === "morning" ? "Morning" : "Evening"
-                  } (sep.)`
+                ? ptPaidTotal > 0
+                  ? `PT: ${
+                      training.shift === "morning" ? "Morning" : "Evening"
+                    } (sep.)`
+                  : "PT: Nil"
                 : training.mode === "class"
-                ? "Class: Morning (sep.)"
+                ? classPaidTotal > 0
+                  ? "Class: Morning (sep.)"
+                  : "Class: Nil"
                 : "PT: N/A";
 
             const paymentRows: Array<{
@@ -1142,7 +1235,7 @@ export default async function ProtectedDashboard({
                 paid_on: joinDateStr,
                 payment_method: "cash",
                 payment_type: "gym",
-                trainer_shift: training.shift || null,
+                trainer_shift: finalShift,
                 notes: `${baseLabel} • ${regTag} • ${trainingTag}${dueLabel}`,
               });
             }
@@ -1303,20 +1396,13 @@ export default async function ProtectedDashboard({
       ptPaidTotal = training.mode === "pt" ? ptFeeParsed.value : 0;
     }
 
-    if (!isOldPtPlan && training.mode === "pt" && ptPaidTotal === 0) {
-      redirect(
-        `/protected?error=${encodeURIComponent(
-          "Please enter the Personal Training fee amount, or set Personal Training / Class to None."
-        )}`
-      );
-    }
-    if (training.mode === "class" && classPaidTotal === 0) {
-      redirect(
-        `/protected?error=${encodeURIComponent(
-          "Please enter the Morning Class fee amount, or set Personal Training / Class to None."
-        )}`
-      );
-    }
+    const finalShift: string | null =
+      ptPaidTotal > 0
+        ? training.shift || "morning"
+        : classPaidTotal > 0
+        ? "morning"
+        : null;
+    const finalClassEnrolled = classPaidTotal > 0;
 
     const days =
       rawDuration.trim() !== "" ? Math.max(1, Number(rawDuration)) : planDays;
@@ -1341,8 +1427,8 @@ export default async function ProtectedDashboard({
       .from("members")
       .update({
         plan_id: planId,
-        trainer_shift: training.shift || null,
-        class_enrolled: training.classEnrolled,
+        trainer_shift: finalShift,
+        class_enrolled: finalClassEnrolled,
         status: "active",
         expiry_date: newExpiryStr,
         due_amount: updatedDue,
@@ -1359,9 +1445,15 @@ export default async function ProtectedDashboard({
       regFeePaid > 0 ? `Reg: Rs. ${regFeePaid.toLocaleString()}` : "Reg: Nil";
     const trainingTag =
       training.mode === "pt"
-        ? `PT: ${training.shift === "morning" ? "Morning" : "Evening"} (sep.)`
+        ? ptPaidTotal > 0
+          ? `PT: ${
+              training.shift === "morning" ? "Morning" : "Evening"
+            } (sep.)`
+          : "PT: Nil"
         : training.mode === "class"
-        ? "Class: Morning (sep.)"
+        ? classPaidTotal > 0
+          ? "Class: Morning (sep.)"
+          : "Class: Nil"
         : "PT: N/A";
 
     const paymentRows: Array<{
@@ -1387,7 +1479,7 @@ export default async function ProtectedDashboard({
         paid_on: startDateStr,
         payment_method: "cash",
         payment_type: "gym",
-        trainer_shift: training.shift || null,
+        trainer_shift: finalShift,
         notes: `${baseLabel} • ${regTag} • ${trainingTag}${dueLabel}`,
       });
     }
@@ -1896,7 +1988,7 @@ export default async function ProtectedDashboard({
           <form action={updateGymDetails} className="space-y-3">
             <input type="hidden" name="gym_id" value={gymId} />
             <div className="text-xs font-semibold uppercase tracking-wider text-emerald-500">
-              Edit Gym Profile & Manager Access
+              Edit Gym Profile, Manager Access & Online Payment Accounts
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
               <div>
@@ -1942,6 +2034,19 @@ export default async function ProtectedDashboard({
                   className="w-full p-2 border border-emerald-500/40 rounded-lg bg-background/80 text-sm"
                 />
               </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-cyan-400 font-medium mb-1">
+                Online Payment Accounts (Shown automatically in 2-day expiry,
+                dues & inactive WhatsApp reminders)
+              </label>
+              <textarea
+                name="payment_accounts"
+                rows={5}
+                defaultValue={gymPaymentAccounts}
+                placeholder={`1. Meezan Bank — Account Title / Account # or IBAN\n2. EasyPaisa — Number\n3. NayaPay — Number`}
+                className="w-full p-2.5 border border-cyan-500/35 rounded-lg bg-background/80 text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
+              />
             </div>
             <div className="flex gap-2">
               <SubmitButton
@@ -1990,6 +2095,11 @@ export default async function ProtectedDashboard({
                 {isOwner && gym.manager_email && (
                   <span className="ml-2 text-emerald-400">
                     • Manager: {gym.manager_email}
+                  </span>
+                )}
+                {isOwner && gymPaymentAccounts.trim() !== "" && (
+                  <span className="ml-2 text-cyan-400">
+                    • Online payment accounts active
                   </span>
                 )}
               </p>
@@ -2327,7 +2437,7 @@ export default async function ProtectedDashboard({
             </a>
 
             <a
-              href={buildFilterHref({ filter: filter === "pt" ? "all" : "pt" })}
+              href={buildFilterHref({ filter: "pt" ? "all" : "pt" })}
               className={`p-4 border border-t-2 border-t-amber-400 rounded-xl transition-all hover:-translate-y-0.5 ${
                 filter === "pt"
                   ? "bg-amber-500/15 border-amber-400"
@@ -2662,19 +2772,19 @@ export default async function ProtectedDashboard({
               </select>
             </div>
 
-            {/* Separate Personal Training / Morning Class selector (mutually exclusive) */}
+            {/* Separate Personal Training / Morning Class selector (full keyboard allows typing Nil) */}
             <TrainerShiftFields />
 
-            {/* Simple Registration Fee input (no Paid/Unpaid dropdown) */}
+            {/* Simple Registration Fee input (full keyboard allows typing Nil) */}
             <div>
               <label className="block text-[11px] text-muted-foreground mb-1">
-                Registration Fee Paid (Rs — leave blank or type Nil if none)
+                Registration Fee Paid (Rs or Nil)
               </label>
               <input
                 name="admission_fee"
                 type="text"
-                inputMode="numeric"
-                placeholder="e.g. 1000 (or Nil)"
+                autoComplete="off"
+                placeholder="e.g. 1000 or Nil"
                 className="w-full p-2 border rounded-lg bg-background/80 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
             </div>
@@ -2923,8 +3033,9 @@ export default async function ProtectedDashboard({
                   const joinStr = toDateStr(m.join_date, "");
                   const expStr = toDateStr(m.expiry_date, "");
                   const isInactive = isMemberInactive(m);
+                  const daysLeft = expStr ? daysUntil(expStr) : 999;
                   const isExpiringInTwoDays =
-                    !isInactive && expStr <= twoDaysStr;
+                    !isInactive && expStr !== "" && expStr <= twoDaysStr;
                   const dueAmt = Number(m.due_amount || 0);
                   const isCheckedIn = checkedInIds.has(m.id);
                   const waNumber = formatInternationalPhone(m.phone || "");
@@ -3162,29 +3273,33 @@ export default async function ProtectedDashboard({
 
                         <a
                           href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
-                            isInactive
-                              ? `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} expired on ${expStr}.${
-                                  dueAmt > 0
-                                    ? ` Pending balance due: Rs. ${dueAmt}.`
-                                    : ""
-                                } Please visit reception to renew.`
-                              : isExpiringInTwoDays
-                              ? `Assalam-o-Alaikum ${m.full_name}, Reminder: Your membership at ${gym.name} is going to expire in 2 days (on ${expStr}).${
-                                  dueAmt > 0
-                                    ? ` Pending balance due: Rs. ${dueAmt}.`
-                                    : ""
-                                } Please renew on time to continue uninterrupted access.`
-                              : `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} expires on ${expStr}.${
-                                  dueAmt > 0
-                                    ? ` Pending balance due: Rs. ${dueAmt}.`
-                                    : ""
-                                } Please visit reception to clear/renew.`
+                            buildFeeReminderMessage({
+                              gymName: String(gym.name || "Burn Lab Gym"),
+                              memberName: m.full_name,
+                              expiryDate: expStr,
+                              dueAmount: dueAmt,
+                              mode: isInactive
+                                ? "expired"
+                                : isExpiringInTwoDays
+                                ? "expiring"
+                                : "active",
+                              daysLeft,
+                              paymentAccounts: gymPaymentAccounts,
+                            })
                           )}`}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-xs text-emerald-500 hover:underline font-semibold"
+                          className={`text-xs hover:underline font-semibold ${
+                            isExpiringInTwoDays
+                              ? "text-amber-400"
+                              : "text-emerald-500"
+                          }`}
                         >
-                          WhatsApp
+                          {isExpiringInTwoDays
+                            ? `Remind (${
+                                daysLeft === 0 ? "Today" : `${daysLeft}d`
+                              })`
+                            : "WhatsApp"}
                         </a>
 
                         <a
@@ -3415,12 +3530,12 @@ export default async function ProtectedDashboard({
                               </div>
                               <div>
                                 <label className="block text-[11px] text-emerald-400 font-medium mb-1">
-                                  Registration Fee (Rs / Nil)
+                                  Registration Fee (Rs or Nil)
                                 </label>
                                 <input
                                   name="reg_fee"
                                   type="text"
-                                  inputMode="numeric"
+                                  autoComplete="off"
                                   defaultValue="0"
                                   placeholder="0 or Nil"
                                   className="w-full p-2 text-xs border border-emerald-500/40 rounded-lg bg-background"
@@ -3577,13 +3692,14 @@ export default async function ProtectedDashboard({
 
                         <a
                           href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
-                            `Assalam-o-Alaikum ${m.full_name}, your membership at ${gym.name} is currently inactive${
-                              expStr ? ` (last valid: ${expStr})` : ""
-                            }.${
-                              dueAmt > 0
-                                ? ` Pending balance due: Rs. ${dueAmt}.`
-                                : ""
-                            } Please visit reception to reactivate your plan.`
+                            buildFeeReminderMessage({
+                              gymName: String(gym.name || "Burn Lab Gym"),
+                              memberName: m.full_name,
+                              expiryDate: expStr,
+                              dueAmount: dueAmt,
+                              mode: "inactive",
+                              paymentAccounts: gymPaymentAccounts,
+                            })
                           )}`}
                           target="_blank"
                           rel="noreferrer"
