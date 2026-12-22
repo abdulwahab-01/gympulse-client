@@ -121,6 +121,38 @@ function formatInternationalPhone(rawPhone: string, countryCode = "92") {
   return `${countryCode}${trimmed}`;
 }
 
+function formatTimePKT(val: unknown) {
+  if (!val) return "";
+  const d = new Date(String(val));
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("en-US", {
+    timeZone: "Asia/Karachi",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+
+function safeReturnTo(raw: string) {
+  return raw && raw.startsWith("/protected") ? raw : "/protected";
+}
+
+function withNotice(
+  baseHref: string,
+  notice: Record<string, string>,
+  hash = ""
+) {
+  const cleanBase = safeReturnTo(baseHref).split("#")[0];
+  const [path, existingQs = ""] = cleanBase.split("?");
+  const params = new URLSearchParams(existingQs);
+  Object.entries(notice).forEach(([k, v]) => {
+    if (v) params.set(k, v);
+    else params.delete(k);
+  });
+  const qs = params.toString();
+  return `${qs ? `${path}?${qs}` : path}${hash ? `#${hash}` : ""}`;
+}
+
 function buildWelcomeMessage(
   gymName: string,
   memberName: string,
@@ -176,7 +208,7 @@ function buildFeeReminderMessage({
       ? ` Pending balance due: Rs. ${dueAmount.toLocaleString()}.`
       : "";
 
-  // Regular active members with >2 days left and no dues get a simple validity confirmation
+  // Active members with more than 2 days left and no dues get a simple validity confirmation
   if (mode === "active" && dueAmount <= 0) {
     return [
       `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} is active and valid until ${expiryDate}.`,
@@ -289,6 +321,10 @@ export default async function ProtectedDashboard({
     q?: string;
     invQ?: string;
     inactQ?: string;
+    attDate?: string;
+    attFilter?: string;
+    attQ?: string;
+    attMember?: string;
     filter?: string;
     period?: string;
     month?: string;
@@ -311,6 +347,10 @@ export default async function ProtectedDashboard({
     q = "",
     invQ = "",
     inactQ = "",
+    attDate = "",
+    attFilter = "all",
+    attQ = "",
+    attMember = "",
     filter = "all",
     period = "current_month",
     month = "",
@@ -558,16 +598,59 @@ export default async function ProtectedDashboard({
     periodLabel = `Year ${curY}`;
   }
 
+  // Attendance selected date & month window
+  const selectedAttDate = /^\d{4}-\d{2}-\d{2}$/.test(attDate)
+    ? attDate
+    : todayStr;
+  const [attY, attM, attD] = selectedAttDate.split("-").map(Number);
+  const attMonthDays = lastDayOfMonth(attY, attM);
+  const attMonthStart = `${attY}-${pad2(attM)}-01`;
+  const attMonthEnd = `${attY}-${pad2(attM)}-${pad2(attMonthDays)}`;
+  const attMonthLabel = new Date(Date.UTC(attY, attM - 1, 1)).toLocaleString(
+    "en-US",
+    { month: "long", year: "numeric", timeZone: "UTC" }
+  );
+  const attPrevDate = new Date(Date.UTC(attY, attM - 1, attD - 1))
+    .toISOString()
+    .split("T")[0];
+  const attNextDate = new Date(Date.UTC(attY, attM - 1, attD + 1))
+    .toISOString()
+    .split("T")[0];
+  const attFirstWeekday = new Date(Date.UTC(attY, attM - 1, 1)).getUTCDay();
+
   // 2 days before expiry reminder window
   const twoDaysFromNow = new Date(pktNow.getTime() + 2 * 24 * 60 * 60 * 1000);
   const twoDaysStr = twoDaysFromNow.toISOString().split("T")[0];
+
+  async function fetchMonthCheckIns() {
+    const rows: Array<{ member_id: string; checked_in_date: string }> = [];
+    const pageSize = 1000;
+    for (let page = 0; page < 10; page++) {
+      const start = page * pageSize;
+      const { data, error } = await supabase
+        .from("check_ins")
+        .select("member_id, checked_in_date")
+        .eq("gym_id", gymId)
+        .gte("checked_in_date", attMonthStart)
+        .lte("checked_in_date", attMonthEnd)
+        .order("checked_in_date", { ascending: false })
+        .range(start, start + pageSize - 1);
+      if (error || !data || data.length === 0) break;
+      rows.push(...data);
+      if (data.length < pageSize) break;
+    }
+    return rows;
+  }
 
   const [
     { data: plans },
     { data: members },
     { data: payments },
     { data: expenses },
-    { data: todayCheckIns },
+    { data: dayCheckIns },
+    { data: todayCheckInsExtra },
+    monthCheckIns,
+    { data: historyCheckInsData },
   ] = await Promise.all([
     supabase
       .from("plans")
@@ -604,18 +687,77 @@ export default async function ProtectedDashboard({
       : Promise.resolve({ data: [] }),
     supabase
       .from("check_ins")
-      .select("member_id")
+      .select("member_id, checked_in_date, created_at")
       .eq("gym_id", gymId)
-      .eq("checked_in_date", todayStr),
+      .eq("checked_in_date", selectedAttDate),
+    selectedAttDate === todayStr
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("check_ins")
+          .select("member_id, created_at")
+          .eq("gym_id", gymId)
+          .eq("checked_in_date", todayStr),
+    fetchMonthCheckIns(),
+    attMember
+      ? supabase
+          .from("check_ins")
+          .select("checked_in_date, created_at")
+          .eq("gym_id", gymId)
+          .eq("member_id", attMember)
+          .order("checked_in_date", { ascending: false })
+          .order("created_at", { ascending: false })
+          .limit(120)
+      : Promise.resolve({ data: [] }),
   ]);
-
-  const checkedInIds = new Set((todayCheckIns || []).map((c) => c.member_id));
 
   const toDateStr = (val: unknown, fallback = todayStr) => {
     if (!val) return fallback;
     if (val instanceof Date) return val.toISOString().slice(0, 10);
     return String(val).slice(0, 10);
   };
+
+  const dayCheckInByMember = new Map<
+    string,
+    { checked_in_date: string; created_at: string | null }
+  >();
+  for (const c of dayCheckIns || []) {
+    if (c.member_id && !dayCheckInByMember.has(c.member_id)) {
+      dayCheckInByMember.set(c.member_id, {
+        checked_in_date: toDateStr(c.checked_in_date, selectedAttDate),
+        created_at: c.created_at ? String(c.created_at) : null,
+      });
+    }
+  }
+
+  const todayCheckInSource =
+    selectedAttDate === todayStr ? dayCheckIns || [] : todayCheckInsExtra || [];
+  const todayCheckInByMember = new Map<string, { created_at: string | null }>();
+  for (const c of todayCheckInSource) {
+    if (c.member_id && !todayCheckInByMember.has(c.member_id)) {
+      todayCheckInByMember.set(c.member_id, {
+        created_at: c.created_at ? String(c.created_at) : null,
+      });
+    }
+  }
+  const checkedInIds = new Set(todayCheckInByMember.keys());
+
+  const monthDatesByMember = new Map<string, Set<string>>();
+  const lastVisitInMonthByMember = new Map<string, string>();
+  for (const row of monthCheckIns) {
+    if (!row.member_id) continue;
+    const dStr = toDateStr(row.checked_in_date, "");
+    if (!dStr) continue;
+    let set = monthDatesByMember.get(row.member_id);
+    if (!set) {
+      set = new Set<string>();
+      monthDatesByMember.set(row.member_id, set);
+    }
+    set.add(dStr);
+    const prev = lastVisitInMonthByMember.get(row.member_id);
+    if (!prev || dStr > prev) {
+      lastVisitInMonthByMember.set(row.member_id, dStr);
+    }
+  }
 
   const daysSince = (dateStr: string) => {
     if (!dateStr) return 0;
@@ -775,6 +917,51 @@ export default async function ProtectedDashboard({
     );
   };
 
+  // Attendance register pool (all active members + anyone checked in on selectedAttDate)
+  const attendancePool = allMembers
+    .filter((m) => !isMemberInactive(m) || dayCheckInByMember.has(m.id))
+    .sort((a, b) => {
+      const ra = Number(a.reg_no || 0);
+      const rb = Number(b.reg_no || 0);
+      if (ra > 0 && rb > 0) return ra - rb;
+      if (ra > 0) return -1;
+      if (rb > 0) return 1;
+      return (a.full_name || "").localeCompare(b.full_name || "");
+    });
+  const attPresentCount = attendancePool.filter((m) =>
+    dayCheckInByMember.has(m.id)
+  ).length;
+  const attAbsentCount = Math.max(0, attendancePool.length - attPresentCount);
+  const attRate =
+    attendancePool.length > 0
+      ? Math.round((attPresentCount / attendancePool.length) * 100)
+      : 0;
+  const filteredAttendanceMembers = attendancePool.filter((m) => {
+    if (!matchesMemberSearch(m, attQ)) return false;
+    const isPresent = dayCheckInByMember.has(m.id);
+    if (attFilter === "present") return isPresent;
+    if (attFilter === "absent") return !isPresent;
+    return true;
+  });
+
+  const historyMember = attMember ? membersById.get(attMember) : undefined;
+  const historyMonthDates = historyMember
+    ? monthDatesByMember.get(historyMember.id) || new Set<string>()
+    : new Set<string>();
+  const seenHistoryDates = new Set<string>();
+  const uniqueHistoryRows = (historyCheckInsData || [])
+    .map((r) => ({
+      checked_in_date: toDateStr(r.checked_in_date, ""),
+      created_at: r.created_at ? String(r.created_at) : null,
+    }))
+    .filter((r) => {
+      if (!r.checked_in_date || seenHistoryDates.has(r.checked_in_date)) {
+        return false;
+      }
+      seenHistoryDates.add(r.checked_in_date);
+      return true;
+    });
+
   const filteredInvoices = periodPayments.filter((p) => {
     if (filter === "morning") {
       const isMorningPtOrClass =
@@ -845,7 +1032,9 @@ export default async function ProtectedDashboard({
     }
     if (filter === "expiring") {
       const ed = toDateStr(m.expiry_date, "");
-      return m.status !== "inactive" && ed !== "" && ed >= todayStr && ed <= twoDaysStr;
+      return (
+        m.status !== "inactive" && ed !== "" && ed >= todayStr && ed <= twoDaysStr
+      );
     }
     if (filter === "dues") return Number(m.due_amount || 0) > 0;
     if (filter === "morning") {
@@ -892,6 +1081,10 @@ export default async function ProtectedDashboard({
       month,
       from,
       to,
+      attDate: selectedAttDate === todayStr ? "" : selectedAttDate,
+      attFilter: attFilter === "all" ? "" : attFilter,
+      attQ,
+      attMember,
       ...overrides,
     };
     Object.entries(merged).forEach(([k, v]) => {
@@ -1336,7 +1529,9 @@ export default async function ProtectedDashboard({
     const rawClassFee = (formData.get("class_fee") as string) || "";
     const rawRegFee = (formData.get("reg_fee") as string) || "";
     const rawNewDue = (formData.get("new_due_amount") as string) || "";
-    const returnTo = (formData.get("return_to") as string) || "/protected";
+    const returnTo = safeReturnTo(
+      (formData.get("return_to") as string) || "/protected"
+    );
 
     const regFeeParsed = parseOptionalAmount(rawRegFee);
     const ptFeeParsed = parseOptionalAmount(rawPtFee);
@@ -1621,7 +1816,9 @@ export default async function ProtectedDashboard({
     const training = parseTrainingOption(
       formData.get("training_option") as string
     );
-    const returnTo = (formData.get("return_to") as string) || "/protected";
+    const returnTo = safeReturnTo(
+      (formData.get("return_to") as string) || "/protected"
+    );
 
     let regNoValue: number | null = null;
     if (rawRegNo.trim() !== "") {
@@ -1747,40 +1944,258 @@ export default async function ProtectedDashboard({
     const supabase = await createClient();
     const targetGymId = formData.get("gym_id") as string;
     const memberId = formData.get("member_id") as string;
-    const fullName = formData.get("full_name") as string;
-    const expiryDate = formData.get("expiry_date") as string;
+    const fullName = (formData.get("full_name") as string) || "Member";
+    const expiryDate = (formData.get("expiry_date") as string) || "";
     const memberStatus = (formData.get("member_status") as string) || "active";
     const dueAmount = Number(formData.get("due_amount") || 0);
+    const rawDate = (formData.get("check_in_date") as string) || "";
+    const hash = (formData.get("hash") as string) || "";
+    const returnTo = safeReturnTo(
+      (formData.get("return_to") as string) || "/protected"
+    );
+
     const today = new Date(Date.now() + 5 * 60 * 60 * 1000)
       .toISOString()
       .split("T")[0];
+    const checkInDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : today;
 
-    if (memberStatus === "inactive" || expiryDate < today) {
+    if (
+      memberStatus === "inactive" ||
+      (expiryDate !== "" && expiryDate < checkInDate)
+    ) {
       redirect(
-        `/protected?gateStatus=denied&gateMsg=${encodeURIComponent(
-          `ACCESS DENIED — ${fullName}'s membership is inactive/expired (${expiryDate}). Activate or renew before entry.`
-        )}`
+        withNotice(
+          returnTo,
+          {
+            gateStatus: "denied",
+            gateMsg: `ACCESS DENIED — ${fullName}'s membership is inactive/expired (${
+              expiryDate || "no expiry"
+            }). Activate or renew before entry.`,
+          },
+          hash
+        )
+      );
+    }
+
+    const { data: existing } = await supabase
+      .from("check_ins")
+      .select("member_id")
+      .eq("gym_id", targetGymId)
+      .eq("member_id", memberId)
+      .eq("checked_in_date", checkInDate)
+      .limit(1)
+      .maybeSingle();
+
+    if (existing) {
+      redirect(
+        withNotice(
+          returnTo,
+          {
+            gateStatus: "granted",
+            gateMsg: `${fullName} is already marked Present on ${checkInDate}.`,
+          },
+          hash
+        )
       );
     }
 
     const { error: checkInError } = await supabase.from("check_ins").insert({
       gym_id: targetGymId,
       member_id: memberId,
-      checked_in_date: today,
+      checked_in_date: checkInDate,
     });
 
-    if (checkInError) {
-      redirect(`/protected?error=${encodeURIComponent(checkInError.message)}`);
+    if (checkInError && checkInError.code !== "23505") {
+      redirect(withNotice(returnTo, { error: checkInError.message }, hash));
     }
 
     const msg =
       dueAmount > 0
-        ? `ACCESS GRANTED — ${fullName} checked in (Reminder: Rs. ${dueAmount.toLocaleString()} due pending).`
-        : `ACCESS GRANTED — ${fullName} checked in (Valid until ${expiryDate}).`;
+        ? `ACCESS GRANTED — ${fullName} marked Present on ${checkInDate} (Reminder: Rs. ${dueAmount.toLocaleString()} due pending).`
+        : `ACCESS GRANTED — ${fullName} marked Present on ${checkInDate} (Valid until ${
+            expiryDate || "—"
+          }).`;
 
     revalidatePath("/protected");
     redirect(
-      `/protected?gateStatus=granted&gateMsg=${encodeURIComponent(msg)}`
+      withNotice(returnTo, { gateStatus: "granted", gateMsg: msg }, hash)
+    );
+  }
+
+  async function checkInByRegNo(formData: FormData) {
+    "use server";
+    const supabase = await createClient();
+    const targetGymId = formData.get("gym_id") as string;
+    const rawRegNo = (formData.get("reg_no") as string) || "";
+    const rawDate = (formData.get("check_in_date") as string) || "";
+    const returnTo = safeReturnTo(
+      (formData.get("return_to") as string) || "/protected"
+    );
+
+    const today = new Date(Date.now() + 5 * 60 * 60 * 1000)
+      .toISOString()
+      .split("T")[0];
+    const checkInDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : today;
+
+    const parsedReg = parseOptionalPositiveInt(rawRegNo);
+    if (!parsedReg) {
+      redirect(
+        withNotice(
+          returnTo,
+          {
+            gateStatus: "denied",
+            gateMsg: "Enter a valid Registration # (e.g. 42) to mark attendance.",
+          },
+          "attendance"
+        )
+      );
+    }
+
+    const { data: memberRow, error: lookupError } = await supabase
+      .from("members")
+      .select("id, reg_no, full_name, status, expiry_date, due_amount")
+      .eq("gym_id", targetGymId)
+      .eq("reg_no", parsedReg)
+      .maybeSingle();
+
+    if (lookupError) {
+      redirect(
+        withNotice(returnTo, { error: lookupError.message }, "attendance")
+      );
+    }
+
+    if (!memberRow) {
+      redirect(
+        withNotice(
+          returnTo,
+          {
+            gateStatus: "denied",
+            gateMsg: `No member found with Registration #${parsedReg} in this branch.`,
+          },
+          "attendance"
+        )
+      );
+    }
+
+    const expStr = memberRow.expiry_date
+      ? String(memberRow.expiry_date).slice(0, 10)
+      : "";
+    if (
+      memberRow.status === "inactive" ||
+      (expStr !== "" && expStr < checkInDate)
+    ) {
+      redirect(
+        withNotice(
+          returnTo,
+          {
+            gateStatus: "denied",
+            gateMsg: `ACCESS DENIED — #${memberRow.reg_no} ${
+              memberRow.full_name
+            } is inactive/expired (${
+              expStr || "no expiry"
+            }). Activate or renew before entry.`,
+          },
+          "attendance"
+        )
+      );
+    }
+
+    const { data: existing } = await supabase
+      .from("check_ins")
+      .select("member_id")
+      .eq("gym_id", targetGymId)
+      .eq("member_id", memberRow.id)
+      .eq("checked_in_date", checkInDate)
+      .limit(1)
+      .maybeSingle();
+
+    if (existing) {
+      redirect(
+        withNotice(
+          returnTo,
+          {
+            gateStatus: "granted",
+            gateMsg: `#${memberRow.reg_no} ${memberRow.full_name} is already marked Present on ${checkInDate}.`,
+          },
+          "attendance"
+        )
+      );
+    }
+
+    const { error: insertError } = await supabase.from("check_ins").insert({
+      gym_id: targetGymId,
+      member_id: memberRow.id,
+      checked_in_date: checkInDate,
+    });
+
+    if (insertError && insertError.code !== "23505") {
+      redirect(
+        withNotice(returnTo, { error: insertError.message }, "attendance")
+      );
+    }
+
+    const dueAmt = Number(memberRow.due_amount || 0);
+    const msg =
+      dueAmt > 0
+        ? `PRESENT — #${memberRow.reg_no} ${
+            memberRow.full_name
+          } marked on ${checkInDate} (Reminder: Rs. ${dueAmt.toLocaleString()} due pending).`
+        : `PRESENT — #${memberRow.reg_no} ${
+            memberRow.full_name
+          } marked on ${checkInDate} (Valid until ${expStr || "—"}).`;
+
+    revalidatePath("/protected");
+    redirect(
+      withNotice(
+        returnTo,
+        { gateStatus: "granted", gateMsg: msg },
+        "attendance"
+      )
+    );
+  }
+
+  async function undoCheckIn(formData: FormData) {
+    "use server";
+    const supabase = await createClient();
+    const targetGymId = formData.get("gym_id") as string;
+    const memberId = formData.get("member_id") as string;
+    const fullName = (formData.get("full_name") as string) || "Member";
+    const checkInDate = (formData.get("check_in_date") as string) || "";
+    const returnTo = safeReturnTo(
+      (formData.get("return_to") as string) || "/protected"
+    );
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checkInDate)) {
+      redirect(
+        withNotice(
+          returnTo,
+          { error: "Invalid attendance date." },
+          "attendance"
+        )
+      );
+    }
+
+    const { error: delError } = await supabase
+      .from("check_ins")
+      .delete()
+      .eq("gym_id", targetGymId)
+      .eq("member_id", memberId)
+      .eq("checked_in_date", checkInDate);
+
+    if (delError) {
+      redirect(withNotice(returnTo, { error: delError.message }, "attendance"));
+    }
+
+    revalidatePath("/protected");
+    redirect(
+      withNotice(
+        returnTo,
+        {
+          gateStatus: "granted",
+          gateMsg: `Removed attendance mark for ${fullName} on ${checkInDate}.`,
+        },
+        "attendance"
+      )
     );
   }
 
@@ -1976,7 +2391,7 @@ export default async function ProtectedDashboard({
           }`}
         >
           <span>{gateMsg}</span>
-          <a href="/protected" className="text-xs underline ml-4">
+          <a href={buildFilterHref()} className="text-xs underline ml-4">
             Dismiss
           </a>
         </div>
@@ -2097,15 +2512,29 @@ export default async function ProtectedDashboard({
                     • Manager: {gym.manager_email}
                   </span>
                 )}
-                {isOwner && gymPaymentAccounts.trim() !== "" && (
-                  <span className="ml-2 text-cyan-400">
-                    • Online payment accounts active
-                  </span>
-                )}
+                {isOwner &&
+                  (gymPaymentAccounts.trim() !== "" ? (
+                    <span className="ml-2 text-cyan-400">
+                      • Online payment accounts active
+                    </span>
+                  ) : (
+                    <a
+                      href="/protected?editGym=1"
+                      className="ml-2 text-amber-400 underline"
+                    >
+                      • Add online payment accounts
+                    </a>
+                  ))}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
+              <a
+                href="#attendance"
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-blue-500/35 bg-blue-500/15 text-blue-400 hover:bg-blue-500/25 transition-colors"
+              >
+                Attendance Today: {checkedInIds.size}/{activeCount}
+              </a>
               <ThemeSwitcher />
               {isOwner && (
                 <form action={toggleBiometric}>
@@ -2183,6 +2612,16 @@ export default async function ProtectedDashboard({
             <input type="hidden" name="q" value={q} />
             <input type="hidden" name="invQ" value={invQ} />
             <input type="hidden" name="inactQ" value={inactQ} />
+            {selectedAttDate !== todayStr && (
+              <input type="hidden" name="attDate" value={selectedAttDate} />
+            )}
+            {attFilter !== "all" && (
+              <input type="hidden" name="attFilter" value={attFilter} />
+            )}
+            {attQ && <input type="hidden" name="attQ" value={attQ} />}
+            {attMember && (
+              <input type="hidden" name="attMember" value={attMember} />
+            )}
 
             <label className="text-xs font-medium text-muted-foreground">
               Calendar:
@@ -2437,7 +2876,7 @@ export default async function ProtectedDashboard({
             </a>
 
             <a
-              href={buildFilterHref({ filter: "pt" ? "all" : "pt" })}
+              href={buildFilterHref({ filter: filter === "pt" ? "all" : "pt" })}
               className={`p-4 border border-t-2 border-t-amber-400 rounded-xl transition-all hover:-translate-y-0.5 ${
                 filter === "pt"
                   ? "bg-amber-500/15 border-amber-400"
@@ -2907,7 +3346,538 @@ export default async function ProtectedDashboard({
         )}
       </div>
 
-      {/* 4. Active & Period-Paid Members Directory */}
+      {/* 4. Member Attendance Tracker (Daily Register + Quick Reg # Check-In + Monthly History) */}
+      <div
+        id="attendance"
+        className="scroll-mt-4 border border-blue-500/30 bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm"
+      >
+        <div className="p-4 border-b border-blue-500/20 bg-blue-500/5 space-y-3">
+          <div className="flex flex-wrap justify-between items-center gap-3">
+            <div>
+              <h2 className="font-bold text-base text-blue-400">
+                Attendance Register — {selectedAttDate}
+                {selectedAttDate === todayStr && (
+                  <span className="ml-2 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300">
+                    Today
+                  </span>
+                )}
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Track every active member&apos;s daily attendance, quick check-in by Reg #, or click <strong>History</strong> for a member&apos;s {attMonthLabel} calendar.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold">
+                Present: {attPresentCount}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-400 border border-rose-500/25 font-semibold">
+                Absent: {attAbsentCount}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-blue-500/15 text-blue-300 border border-blue-500/30 font-semibold">
+                Rate: {attRate}%
+              </span>
+            </div>
+          </div>
+
+          {/* Date Controls + Quick Check-In by Reg # */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-blue-500/15">
+            <form
+              method="GET"
+              action="/protected#attendance"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <input type="hidden" name="period" value={period} />
+              <input type="hidden" name="filter" value={filter} />
+              <input type="hidden" name="q" value={q} />
+              <input type="hidden" name="invQ" value={invQ} />
+              <input type="hidden" name="inactQ" value={inactQ} />
+              <input type="hidden" name="attFilter" value={attFilter} />
+              <input type="hidden" name="attQ" value={attQ} />
+              {attMember && (
+                <input type="hidden" name="attMember" value={attMember} />
+              )}
+              {month && <input type="hidden" name="month" value={month} />}
+              {from && <input type="hidden" name="from" value={from} />}
+              {to && <input type="hidden" name="to" value={to} />}
+
+              <a
+                href={`${buildFilterHref({ attDate: attPrevDate })}#attendance`}
+                className="px-2.5 py-1.5 text-xs border rounded-lg bg-background/70 hover:bg-muted"
+                title="Previous day"
+              >
+                ← Prev
+              </a>
+              <input
+                name="attDate"
+                type="date"
+                defaultValue={selectedAttDate}
+                aria-label="Attendance date"
+                className="px-2.5 py-1.5 text-xs border rounded-lg bg-background/80 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 text-xs font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/35 rounded-lg hover:bg-blue-500/30"
+              >
+                Go
+              </button>
+              <a
+                href={`${buildFilterHref({ attDate: attNextDate })}#attendance`}
+                className="px-2.5 py-1.5 text-xs border rounded-lg bg-background/70 hover:bg-muted"
+                title="Next day"
+              >
+                Next →
+              </a>
+              {selectedAttDate !== todayStr && (
+                <a
+                  href={`${buildFilterHref({ attDate: "" })}#attendance`}
+                  className="px-2.5 py-1.5 text-xs border border-blue-500/30 text-blue-400 rounded-lg hover:bg-muted"
+                >
+                  Today
+                </a>
+              )}
+            </form>
+
+            <form
+              action={checkInByRegNo}
+              className="flex items-center gap-1.5"
+            >
+              <input type="hidden" name="gym_id" value={gymId} />
+              <input
+                type="hidden"
+                name="check_in_date"
+                value={selectedAttDate}
+              />
+              <input type="hidden" name="return_to" value={returnHref} />
+              <input
+                name="reg_no"
+                type="number"
+                min={1}
+                step={1}
+                required
+                placeholder="Quick Reg # (e.g. 42)"
+                className="w-44 px-2.5 py-1.5 text-xs font-mono border border-emerald-500/40 rounded-lg bg-background/80 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              />
+              <SubmitButton
+                pendingText="Marking..."
+                className="px-3 py-1.5 text-xs font-bold bg-emerald-500 text-zinc-950 rounded-lg hover:opacity-95"
+              >
+                ✓ Mark Present
+              </SubmitButton>
+            </form>
+          </div>
+
+          {/* Filter Tabs + Attendance Search */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {[
+                { id: "all", label: `All (${attendancePool.length})` },
+                { id: "present", label: `Present (${attPresentCount})` },
+                { id: "absent", label: `Absent (${attAbsentCount})` },
+              ].map((tab) => (
+                <a
+                  key={tab.id}
+                  href={`${buildFilterHref({
+                    attFilter: tab.id === "all" ? "" : tab.id,
+                  })}#attendance`}
+                  className={`px-2.5 py-1 rounded-lg border font-medium transition-colors ${
+                    attFilter === tab.id
+                      ? tab.id === "present"
+                        ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
+                        : tab.id === "absent"
+                        ? "bg-rose-500 text-white border-rose-500 font-semibold"
+                        : "bg-blue-500 text-white border-blue-500 font-semibold"
+                      : "bg-background/60 hover:bg-muted"
+                  }`}
+                >
+                  {tab.label}
+                </a>
+              ))}
+            </div>
+
+            <form
+              method="GET"
+              action="/protected#attendance"
+              className="flex gap-1.5"
+            >
+              <input type="hidden" name="period" value={period} />
+              <input type="hidden" name="filter" value={filter} />
+              <input type="hidden" name="q" value={q} />
+              <input type="hidden" name="invQ" value={invQ} />
+              <input type="hidden" name="inactQ" value={inactQ} />
+              {selectedAttDate !== todayStr && (
+                <input type="hidden" name="attDate" value={selectedAttDate} />
+              )}
+              {attFilter !== "all" && (
+                <input type="hidden" name="attFilter" value={attFilter} />
+              )}
+              {attMember && (
+                <input type="hidden" name="attMember" value={attMember} />
+              )}
+              {month && <input type="hidden" name="month" value={month} />}
+              {from && <input type="hidden" name="from" value={from} />}
+              {to && <input type="hidden" name="to" value={to} />}
+              <input
+                name="attQ"
+                defaultValue={attQ}
+                placeholder="Filter Reg #, name, phone..."
+                className="px-2.5 py-1 text-xs border rounded-lg bg-background/80 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1 text-xs font-medium border rounded-lg bg-secondary hover:bg-secondary/80"
+              >
+                Find
+              </button>
+              {attQ && (
+                <a
+                  href={`${buildFilterHref({ attQ: "" })}#attendance`}
+                  className="px-2 py-1 text-xs border rounded-lg hover:bg-muted text-muted-foreground"
+                >
+                  ×
+                </a>
+              )}
+            </form>
+          </div>
+        </div>
+
+        {/* Expanded Per-Member Attendance History Panel */}
+        {historyMember && (
+          <div className="p-4 border-b border-blue-500/20 bg-blue-500/10 space-y-3">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <div className="text-sm font-bold text-blue-300">
+                  Attendance History:{" "}
+                  <span className="text-foreground">
+                    {historyMember.reg_no ? `#${historyMember.reg_no} ` : ""}
+                    {historyMember.full_name}
+                  </span>
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {attMonthLabel}:{" "}
+                  <strong className="text-emerald-400">
+                    {historyMonthDates.size} / {attMonthDays} days present
+                  </strong>{" "}
+                  • Showing latest {uniqueHistoryRows.length} visits overall
+                </div>
+              </div>
+              <a
+                href={`${buildFilterHref({ attMember: "" })}#attendance`}
+                className="px-3 py-1 text-xs border rounded-lg bg-background/70 hover:bg-muted"
+              >
+                ✕ Close History
+              </a>
+            </div>
+
+            {/* Compact Monthly Calendar Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-3 rounded-lg border bg-background/60 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {attMonthLabel} Calendar
+                </div>
+                <div className="grid grid-cols-7 gap-1 text-[10px] text-center text-muted-foreground font-semibold">
+                  <span>Su</span>
+                  <span>Mo</span>
+                  <span>Tu</span>
+                  <span>We</span>
+                  <span>Th</span>
+                  <span>Fr</span>
+                  <span>Sa</span>
+                </div>
+                <div className="grid grid-cols-7 gap-1 text-[11px]">
+                  {Array.from({ length: attFirstWeekday }).map((_, idx) => (
+                    <div key={`pad-${idx}`} />
+                  ))}
+                  {Array.from({ length: attMonthDays }).map((_, idx) => {
+                    const dayNum = idx + 1;
+                    const dateKey = `${attY}-${pad2(attM)}-${pad2(dayNum)}`;
+                    const visited = historyMonthDates.has(dateKey);
+                    const isSelected = dateKey === selectedAttDate;
+                    return (
+                      <div
+                        key={dateKey}
+                        title={
+                          visited
+                            ? `${dateKey} — Present`
+                            : `${dateKey} — Not marked`
+                        }
+                        className={`py-1.5 rounded text-center font-mono ${
+                          visited
+                            ? "bg-emerald-500/25 text-emerald-300 font-bold border border-emerald-500/40"
+                            : "bg-muted/40 text-muted-foreground"
+                        } ${isSelected ? "ring-2 ring-blue-400" : ""}`}
+                      >
+                        {dayNum}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border bg-background/60 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Recent Check-In Log
+                </div>
+                <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                  {uniqueHistoryRows.length > 0 ? (
+                    uniqueHistoryRows.map((visit) => {
+                      const timeStr = formatTimePKT(visit.created_at);
+                      return (
+                        <div
+                          key={visit.checked_in_date}
+                          className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded bg-muted/30 border"
+                        >
+                          <div>
+                            <span className="font-mono font-semibold text-emerald-400">
+                              {visit.checked_in_date}
+                            </span>
+                            {timeStr && (
+                              <span className="text-[11px] text-muted-foreground ml-2">
+                                {timeStr}
+                              </span>
+                            )}
+                          </div>
+                          <form action={undoCheckIn} className="inline">
+                            <input type="hidden" name="gym_id" value={gymId} />
+                            <input
+                              type="hidden"
+                              name="member_id"
+                              value={historyMember.id}
+                            />
+                            <input
+                              type="hidden"
+                              name="full_name"
+                              value={historyMember.full_name}
+                            />
+                            <input
+                              type="hidden"
+                              name="check_in_date"
+                              value={visit.checked_in_date}
+                            />
+                            <input
+                              type="hidden"
+                              name="return_to"
+                              value={returnHref}
+                            />
+                            <SubmitButton
+                              pendingText="..."
+                              className="text-[11px] text-rose-400 hover:underline"
+                            >
+                              Undo
+                            </SubmitButton>
+                          </form>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <p className="text-xs text-muted-foreground py-4 text-center">
+                      No check-ins recorded yet for this member.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur text-xs uppercase text-muted-foreground">
+              <tr>
+                <th className="p-3">Reg #</th>
+                <th className="p-3">Member</th>
+                <th className="p-3">Status on {selectedAttDate}</th>
+                <th className="p-3">Check-In Time</th>
+                <th className="p-3">{attMonthLabel}</th>
+                <th className="p-3">Last Visit ({attMonthLabel})</th>
+                <th className="p-3">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredAttendanceMembers.length > 0 ? (
+                filteredAttendanceMembers.map((m) => {
+                  const dayEntry = dayCheckInByMember.get(m.id);
+                  const isPresent = Boolean(dayEntry);
+                  const visitTime = dayEntry
+                    ? formatTimePKT(dayEntry.created_at)
+                    : "";
+                  const monthCount = monthDatesByMember.get(m.id)?.size || 0;
+                  const lastVisit = lastVisitInMonthByMember.get(m.id) || "";
+                  const expStr = toDateStr(m.expiry_date, "");
+                  const dueAmt = Number(m.due_amount || 0);
+
+                  return (
+                    <tr
+                      key={m.id}
+                      className={`border-b transition-colors ${
+                        isPresent
+                          ? "bg-emerald-500/5 hover:bg-emerald-500/10"
+                          : "hover:bg-muted/20"
+                      }`}
+                    >
+                      <td className="p-3 font-mono text-xs font-bold text-blue-400">
+                        {m.reg_no ? `#${m.reg_no}` : "—"}
+                      </td>
+                      <td className="p-3">
+                        <div className="font-semibold flex items-center gap-1.5 flex-wrap">
+                          <span>{m.full_name}</span>
+                          {m.trainer_shift === "morning" &&
+                            Boolean(m.class_enrolled) && (
+                              <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-400">
+                                Morning Class
+                              </span>
+                            )}
+                          {m.trainer_shift === "morning" &&
+                            !m.class_enrolled && (
+                              <span className="px-1.5 py-0.5 text-[10px] rounded bg-cyan-500/15 text-cyan-400">
+                                Morning PT
+                              </span>
+                            )}
+                          {m.trainer_shift === "evening" && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-indigo-500/15 text-indigo-400">
+                              Evening PT
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {m.phone}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        {isPresent ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                            ✓ Present
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-muted text-muted-foreground border">
+                            Absent
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3 font-mono text-xs text-muted-foreground">
+                        {visitTime || (isPresent ? "Marked" : "—")}
+                      </td>
+                      <td className="p-3 text-xs">
+                        <span className="font-bold text-foreground">
+                          {monthCount}
+                        </span>{" "}
+                        <span className="text-muted-foreground">
+                          {monthCount === 1 ? "day" : "days"}
+                        </span>
+                      </td>
+                      <td className="p-3 font-mono text-xs text-muted-foreground">
+                        {lastVisit || "—"}
+                      </td>
+                      <td className="p-3 flex flex-wrap items-center gap-2">
+                        {isPresent ? (
+                          <form action={undoCheckIn} className="inline">
+                            <input type="hidden" name="gym_id" value={gymId} />
+                            <input
+                              type="hidden"
+                              name="member_id"
+                              value={m.id}
+                            />
+                            <input
+                              type="hidden"
+                              name="full_name"
+                              value={m.full_name}
+                            />
+                            <input
+                              type="hidden"
+                              name="check_in_date"
+                              value={selectedAttDate}
+                            />
+                            <input
+                              type="hidden"
+                              name="return_to"
+                              value={returnHref}
+                            />
+                            <SubmitButton
+                              pendingText="..."
+                              className="px-2.5 py-1 text-xs border border-rose-500/30 text-rose-400 rounded-lg hover:bg-rose-500/10"
+                            >
+                              Undo
+                            </SubmitButton>
+                          </form>
+                        ) : (
+                          <form action={checkInMember} className="inline">
+                            <input type="hidden" name="gym_id" value={gymId} />
+                            <input
+                              type="hidden"
+                              name="member_id"
+                              value={m.id}
+                            />
+                            <input
+                              type="hidden"
+                              name="full_name"
+                              value={m.full_name}
+                            />
+                            <input
+                              type="hidden"
+                              name="member_status"
+                              value={m.status || "active"}
+                            />
+                            <input
+                              type="hidden"
+                              name="expiry_date"
+                              value={expStr}
+                            />
+                            <input
+                              type="hidden"
+                              name="due_amount"
+                              value={dueAmt}
+                            />
+                            <input
+                              type="hidden"
+                              name="check_in_date"
+                              value={selectedAttDate}
+                            />
+                            <input
+                              type="hidden"
+                              name="return_to"
+                              value={returnHref}
+                            />
+                            <input
+                              type="hidden"
+                              name="hash"
+                              value="attendance"
+                            />
+                            <SubmitButton
+                              pendingText="..."
+                              className="px-2.5 py-1 text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/35 rounded-lg hover:bg-emerald-500/30"
+                            >
+                              Mark Present
+                            </SubmitButton>
+                          </form>
+                        )}
+                        <a
+                          href={`${buildFilterHref({
+                            attMember: attMember === m.id ? "" : m.id,
+                          })}#attendance`}
+                          className="text-xs text-blue-400 hover:underline font-medium"
+                        >
+                          {attMember === m.id ? "Hide" : "History"}
+                        </a>
+                      </td>
+                    </tr>
+                  );
+                })
+              ) : (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="p-6 text-center text-muted-foreground"
+                  >
+                    No matching members for this attendance filter.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* 5. Active & Period-Paid Members Directory */}
       <div className="border bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
         <div className="p-4 border-b bg-muted/30 flex flex-wrap justify-between items-center gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -2993,6 +3963,16 @@ export default async function ProtectedDashboard({
             <input type="hidden" name="filter" value={filter} />
             <input type="hidden" name="invQ" value={invQ} />
             <input type="hidden" name="inactQ" value={inactQ} />
+            {selectedAttDate !== todayStr && (
+              <input type="hidden" name="attDate" value={selectedAttDate} />
+            )}
+            {attFilter !== "all" && (
+              <input type="hidden" name="attFilter" value={attFilter} />
+            )}
+            {attQ && <input type="hidden" name="attQ" value={attQ} />}
+            {attMember && (
+              <input type="hidden" name="attMember" value={attMember} />
+            )}
             {month && <input type="hidden" name="month" value={month} />}
             {from && <input type="hidden" name="from" value={from} />}
             {to && <input type="hidden" name="to" value={to} />}
@@ -3038,6 +4018,10 @@ export default async function ProtectedDashboard({
                     !isInactive && expStr !== "" && expStr <= twoDaysStr;
                   const dueAmt = Number(m.due_amount || 0);
                   const isCheckedIn = checkedInIds.has(m.id);
+                  const checkedInTime = formatTimePKT(
+                    todayCheckInByMember.get(m.id)?.created_at
+                  );
+                  const monthVisits = monthDatesByMember.get(m.id)?.size || 0;
                   const waNumber = formatInternationalPhone(m.phone || "");
                   const planData = Array.isArray(m.plans)
                     ? m.plans[0]
@@ -3171,11 +4155,24 @@ export default async function ProtectedDashboard({
                         >
                           {isInactive ? "Blocked" : "Allowed"}
                         </span>
+                        <div className="text-[10px] text-muted-foreground mt-1">
+                          <a
+                            href={`${buildFilterHref({
+                              attMember: m.id,
+                            })}#attendance`}
+                            className="hover:underline"
+                          >
+                            {monthVisits}d in {attMonthLabel.split(" ")[0]}
+                          </a>
+                        </div>
                       </td>
                       <td className="p-3.5 flex flex-wrap items-center gap-2">
                         {isCheckedIn ? (
-                          <span className="px-2.5 py-1 text-xs font-semibold bg-blue-500/15 text-blue-400 rounded-lg">
-                            ✓ Inside
+                          <span
+                            title={checkedInTime || "Checked in today"}
+                            className="px-2.5 py-1 text-xs font-semibold bg-blue-500/15 text-blue-400 rounded-lg"
+                          >
+                            ✓ Inside{checkedInTime ? ` ${checkedInTime}` : ""}
                           </span>
                         ) : (
                           <form action={checkInMember} className="inline">
@@ -3204,6 +4201,16 @@ export default async function ProtectedDashboard({
                               type="hidden"
                               name="due_amount"
                               value={dueAmt}
+                            />
+                            <input
+                              type="hidden"
+                              name="check_in_date"
+                              value={todayStr}
+                            />
+                            <input
+                              type="hidden"
+                              name="return_to"
+                              value={returnHref}
                             />
                             <SubmitButton
                               pendingText="..."
@@ -3343,7 +4350,7 @@ export default async function ProtectedDashboard({
         </div>
       </div>
 
-      {/* 5. Dedicated Inactive / Old & Expired Members Section */}
+      {/* 6. Dedicated Inactive / Old & Expired Members Section */}
       <div className="border border-rose-500/25 bg-card/75 backdrop-blur-md rounded-xl overflow-hidden shadow-sm">
         <div className="p-4 border-b border-rose-500/20 bg-rose-500/5 flex flex-wrap justify-between items-center gap-3">
           <div className="space-y-0.5">
@@ -3362,6 +4369,16 @@ export default async function ProtectedDashboard({
             <input type="hidden" name="filter" value={filter} />
             <input type="hidden" name="q" value={q} />
             <input type="hidden" name="invQ" value={invQ} />
+            {selectedAttDate !== todayStr && (
+              <input type="hidden" name="attDate" value={selectedAttDate} />
+            )}
+            {attFilter !== "all" && (
+              <input type="hidden" name="attFilter" value={attFilter} />
+            )}
+            {attQ && <input type="hidden" name="attQ" value={attQ} />}
+            {attMember && (
+              <input type="hidden" name="attMember" value={attMember} />
+            )}
             {month && <input type="hidden" name="month" value={month} />}
             {from && <input type="hidden" name="from" value={from} />}
             {to && <input type="hidden" name="to" value={to} />}
@@ -3709,6 +4726,15 @@ export default async function ProtectedDashboard({
                         </a>
 
                         <a
+                          href={`${buildFilterHref({
+                            attMember: m.id,
+                          })}#attendance`}
+                          className="text-xs text-blue-400 hover:underline font-medium"
+                        >
+                          History
+                        </a>
+
+                        <a
                           href={buildFilterHref({ edit: m.id, activate: "" })}
                           className="text-xs text-muted-foreground hover:text-foreground underline"
                         >
@@ -3785,6 +4811,16 @@ export default async function ProtectedDashboard({
               <input type="hidden" name="filter" value={filter} />
               <input type="hidden" name="q" value={q} />
               <input type="hidden" name="inactQ" value={inactQ} />
+              {selectedAttDate !== todayStr && (
+                <input type="hidden" name="attDate" value={selectedAttDate} />
+              )}
+              {attFilter !== "all" && (
+                <input type="hidden" name="attFilter" value={attFilter} />
+              )}
+              {attQ && <input type="hidden" name="attQ" value={attQ} />}
+              {attMember && (
+                <input type="hidden" name="attMember" value={attMember} />
+              )}
               {month && <input type="hidden" name="month" value={month} />}
               {from && <input type="hidden" name="from" value={from} />}
               {to && <input type="hidden" name="to" value={to} />}
