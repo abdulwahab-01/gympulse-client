@@ -2,24 +2,31 @@
 
 import { useState } from "react";
 
+export type TrainingOption =
+  | ""
+  | "morning_pt"
+  | "morning_class"
+  | "evening_pt";
+
 interface TrainerShiftFieldsProps {
-  defaultShift?: string;
-  defaultPtFee?: string;
-  defaultClassFee?: string;
+  defaultOption?: string;
+  defaultAmount?: string;
   compact?: boolean;
 }
 
 export function TrainerShiftFields({
-  defaultShift = "",
-  defaultPtFee = "",
-  defaultClassFee = "",
+  defaultOption = "",
+  defaultAmount = "",
   compact = false,
 }: TrainerShiftFieldsProps) {
-  const initial =
-    defaultShift === "morning" || defaultShift === "evening"
-      ? defaultShift
+  const initial: TrainingOption =
+    defaultOption === "morning_pt" ||
+    defaultOption === "morning_class" ||
+    defaultOption === "evening_pt"
+      ? defaultOption
       : "";
-  const [shift, setShift] = useState<string>(initial);
+
+  const [option, setOption] = useState<TrainingOption>(initial);
 
   const inputClass = compact
     ? "w-full p-2 text-xs border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
@@ -29,63 +36,63 @@ export function TrainerShiftFields({
     <div className="space-y-2 rounded-lg border border-cyan-500/25 bg-cyan-500/5 p-2.5">
       <div>
         <label className="block text-[11px] font-medium text-cyan-400 mb-1">
-          Gym Trainer Shift (PT & Morning Class)
+          Personal Training / Class (Separate from Gym Plan)
         </label>
         <select
-          name="trainer_shift"
-          value={shift}
-          onChange={(e) => setShift(e.target.value)}
+          name="training_option"
+          value={option}
+          onChange={(e) => setOption(e.target.value as TrainingOption)}
           className={inputClass}
         >
-          <option value="">No Trainer (Regular Gym)</option>
-          <option value="morning">Morning Trainer (PT + Class)</option>
-          <option value="evening">Evening Trainer (PT Only)</option>
+          <option value="">None (Regular Gym Only — PT: N/A)</option>
+          <option value="morning_pt">Morning — Personal Training</option>
+          <option value="morning_class">Morning — Class (Group)</option>
+          <option value="evening_pt">Evening — Personal Training</option>
         </select>
       </div>
 
-      {shift !== "" && (
-        <div
-          className={`grid ${
-            shift === "morning" ? "grid-cols-2" : "grid-cols-1"
-          } gap-2`}
-        >
-          <div>
-            <label className="block text-[11px] text-muted-foreground mb-1">
-              PT Fee (Rs) — {shift === "morning" ? "Morning" : "Evening"}
-            </label>
-            <input
-              name="pt_fee"
-              type="number"
-              min={0}
-              defaultValue={defaultPtFee}
-              placeholder="Auto / 0"
-              className={inputClass}
-            />
-          </div>
-
-          {shift === "morning" && (
-            <div>
-              <label className="block text-[11px] text-amber-400 font-medium mb-1">
-                Class Fee (Morning Only)
-              </label>
-              <input
-                name="class_fee"
-                type="number"
-                min={0}
-                defaultValue={defaultClassFee}
-                placeholder="0"
-                className={inputClass}
-              />
-            </div>
-          )}
+      {(option === "morning_pt" || option === "evening_pt") && (
+        <div>
+          <label className="block text-[11px] text-muted-foreground mb-1">
+            Personal Training Fee (Rs) —{" "}
+            {option === "morning_pt" ? "Morning Trainer" : "Evening Trainer"}
+          </label>
+          <input
+            name="pt_fee"
+            type="text"
+            inputMode="numeric"
+            defaultValue={defaultAmount}
+            placeholder="e.g. 5000 (or 0 / Nil)"
+            className={inputClass}
+          />
         </div>
       )}
 
-      {shift === "evening" && (
-        <p className="text-[10px] text-muted-foreground">
-          Class section is available only with <strong>Morning Trainer</strong>.
-        </p>
+      {option === "morning_class" && (
+        <div>
+          <label className="block text-[11px] text-amber-400 font-medium mb-1">
+            Class Fee (Rs) — Morning Group Class Only
+          </label>
+          <input
+            name="class_fee"
+            type="text"
+            inputMode="numeric"
+            defaultValue={defaultAmount}
+            placeholder="e.g. 2000 (or 0 / Nil)"
+            className={inputClass}
+          />
+        </div>
       )}
+
+      <p className="text-[10px] text-muted-foreground leading-snug">
+        {option === "morning_class"
+          ? "Morning Class money counts under Morning Training (excluded from Net Profit)."
+          : option === "morning_pt"
+          ? "Morning PT money counts under Morning Training (excluded from Net Profit)."
+          : option === "evening_pt"
+          ? "Evening PT money counts under Evening Training (excluded from Net Profit)."
+          : "Leave on None if the member is not taking PT or Class."}
+      </p>
     </div>
   );
 }
