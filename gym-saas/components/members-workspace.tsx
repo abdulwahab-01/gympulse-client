@@ -1,0 +1,1946 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import {
+  CheckCircle2,
+  Edit3,
+  History,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  UserPlus,
+  X,
+} from "lucide-react";
+import { WhatsAppAction } from "@/components/whatsapp-action";
+import {
+  addDays,
+  buildFeeReminderMessage,
+  buildNotificationDedupeKey,
+  buildPaymentConfirmationMessage,
+  buildStatusDecisionMessage,
+  buildWelcomeMessage,
+  COUNTRY_CODES,
+  formatCurrency,
+  formatPlanOption,
+  formatTimePKT,
+  getMemberLifecycle,
+  getPlanObject,
+  isEligibleForWelcome,
+  parseOptionalAmount,
+  PAYMENT_METHODS,
+  sortMembersByPriority,
+  toDateStr,
+  type GymRecord,
+  type MemberRecord,
+  type NotificationRecord,
+  type PlanRecord,
+} from "@/lib/gym-helpers";
+
+interface MembersWorkspaceProps {
+  mode: "all" | "active" | "inactive" | "expired";
+  title: string;
+  description: string;
+  gym: GymRecord;
+  isOwner: boolean;
+  todayStr: string;
+  initialMembers: MemberRecord[];
+  plans: PlanRecord[];
+  initialCheckedInMap: Record<string, string>;
+  initialNotifications: NotificationRecord[];
+}
+
+interface ToastState {
+  tone: "success" | "warning" | "error";
+  text: string;
+  waAction?: {
+    memberId: string;
+    phone: string;
+    type: NotificationRecord["notification_type"];
+    dedupeKey: string;
+    message: string;
+    label: string;
+    invoiceId?: string | null;
+    paymentId?: string | null;
+  };
+}
+
+export function MembersWorkspace({
+  mode,
+  title,
+  description,
+  gym,
+  isOwner,
+  todayStr,
+  initialMembers,
+  plans,
+  initialCheckedInMap,
+  initialNotifications,
+}: MembersWorkspaceProps) {
+  const router = useRouter();
+  const [members, setMembers] = useState<MemberRecord[]>(initialMembers);
+  const [checkedInMap, setCheckedInMap] =
+    useState<Record<string, string>>(initialCheckedInMap);
+  const [notifications, setNotifications] =
+    useState<NotificationRecord[]>(initialNotifications);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [subFilter, setSubFilter] = useState("all");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Modals (no page reload, scroll position stays intact)
+  const [showAdd, setShowAdd] = useState(false);
+  const [editing, setEditing] = useState<MemberRecord | null>(null);
+  const [renewing, setRenewing] = useState<MemberRecord | null>(null);
+  const [deciding, setDeciding] = useState<{
+    member: MemberRecord;
+    decision: "kept_active" | "marked_inactive";
+  } | null>(null);
+  const [deleting, setDeleting] = useState<MemberRecord | null>(null);
+  const [decisionNote, setDecisionNote] = useState("");
+  const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  // Add Member form state
+  const [addForm, setAddForm] = useState({
+    reg_no: "",
+    account_status: "active",
+    full_name: "",
+    father_husband_name: "",
+    cnic: "",
+    gender: "Male",
+    country_code: "92",
+    phone: "",
+    emergency_contact: "",
+    address: "",
+    join_date: todayStr,
+    expiry_date: "",
+    plan_id: plans[0]?.id || "",
+    registration_fee: "",
+    gym_fee: plans[0]?.price ? String(plans[0].price) : "",
+    class_fee: "",
+    pt_fee: "",
+    pt_shift: "morning",
+    discount_amount: "0",
+    paid_amount: "",
+    payment_method: "cash",
+    initial_due: "0",
+    idempotency_key: "",
+  });
+
+  // Edit Member form state
+  const [editForm, setEditForm] = useState({
+    reg_no: "",
+    full_name: "",
+    father_husband_name: "",
+    cnic: "",
+    gender: "Male",
+    phone: "",
+    emergency_contact: "",
+    address: "",
+    registration_fee: "0",
+    plan_id: "",
+    trainer_shift: "",
+    class_enrolled: false,
+    expiry_date: "",
+    status: "active",
+    due_amount: "0",
+    reason: "",
+  });
+
+  // Renew / Combined Invoice form state
+  const [renewForm, setRenewForm] = useState({
+    plan_id: "",
+    billing_date: todayStr,
+    duration_days: "",
+    expiry_date: "",
+    registration_fee: "0",
+    gym_fee: "",
+    class_fee: "",
+    pt_fee: "",
+    pt_shift: "morning",
+    other_desc: "",
+    other_fee: "",
+    discount_amount: "0",
+    paid_amount: "",
+    payment_method: "cash",
+    notes: "",
+    update_registration_fee: false,
+    idempotency_key: "",
+  });
+
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, []);
+
+  const gymName = String(gym.name || "Burn Lab Gym");
+  const paymentAccounts = String(gym.payment_accounts || "");
+
+  const notifByKey = useMemo(() => {
+    const map = new Map<string, NotificationRecord>();
+    for (const n of notifications) {
+      map.set(n.dedupe_key, n);
+    }
+    return map;
+  }, [notifications]);
+
+  const handleNotificationLogged = (notif: NotificationRecord) => {
+    setNotifications((prev) => {
+      const rest = prev.filter((x) => x.id !== notif.id);
+      return [notif, ...rest];
+    });
+  };
+
+  const nextRegNo = useMemo(() => {
+    let max = 0;
+    for (const m of members) {
+      const n = Number(m.reg_no || 0);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+    return max + 1;
+  }, [members]);
+
+  const categorizedMembers = useMemo(() => {
+    const filtered = members.filter((m) => {
+      const life = getMemberLifecycle(m, todayStr);
+      if (mode === "active") return !life.isInactive && !life.isExpired;
+      if (mode === "inactive") return life.isInactive;
+      if (mode === "expired") return !life.isInactive && life.isExpired;
+      return true;
+    });
+
+    const sub = filtered.filter((m) => {
+      const life = getMemberLifecycle(m, todayStr);
+      if (subFilter === "expiring") return life.state === "expiring_soon";
+      if (subFilter === "dues") return Number(m.due_amount || 0) > 0;
+      if (subFilter === "grace_period") return life.state === "grace_period";
+      if (subFilter === "pending_decision") return life.state === "pending_decision";
+      if (subFilter === "kept_active") return life.state === "kept_active";
+      if (subFilter === "morning") return m.trainer_shift === "morning";
+      if (subFilter === "evening") return m.trainer_shift === "evening";
+      return true;
+    });
+
+    const q = searchQuery.trim().toLowerCase();
+    const searched = q
+      ? sub.filter((m) => {
+          const rq = q.startsWith("#") ? q.slice(1) : q;
+          const regStr = m.reg_no ? String(m.reg_no) : "";
+          return (
+            (m.full_name || "").toLowerCase().includes(q) ||
+            (m.phone || "").toLowerCase().includes(q) ||
+            (m.cnic || "").toLowerCase().includes(q) ||
+            (regStr && (regStr === rq || regStr.includes(rq)))
+          );
+        })
+      : sub;
+
+    return sortMembersByPriority(searched, todayStr);
+  }, [members, mode, subFilter, searchQuery, todayStr]);
+
+  const expiredStats = useMemo(() => {
+    let grace = 0;
+    let pending = 0;
+    let kept = 0;
+    for (const m of members) {
+      const life = getMemberLifecycle(m, todayStr);
+      if (life.state === "grace_period") grace++;
+      if (life.state === "pending_decision") pending++;
+      if (life.state === "kept_active") kept++;
+    }
+    return { grace, pending, kept };
+  }, [members, todayStr]);
+
+  const computeTotal = (vals: {
+    reg: string;
+    gym: string;
+    cls: string;
+    pt: string;
+    other?: string;
+    discount: string;
+  }) => {
+    const r = parseOptionalAmount(vals.reg);
+    const g = parseOptionalAmount(vals.gym);
+    const c = parseOptionalAmount(vals.cls);
+    const p = parseOptionalAmount(vals.pt);
+    const o = parseOptionalAmount(vals.other || "");
+    const subtotal = r.value + g.value + c.value + p.value + o.value;
+    const discount = Math.max(0, Number(vals.discount || 0));
+    return {
+      subtotal,
+      discount,
+      total: Math.max(0, subtotal - discount),
+    };
+  };
+
+  const addPreview = computeTotal({
+    reg: addForm.registration_fee,
+    gym: addForm.gym_fee,
+    cls: addForm.class_fee,
+    pt: addForm.pt_fee,
+    discount: addForm.discount_amount,
+  });
+
+  const renewPreview = computeTotal({
+    reg: renewForm.registration_fee,
+    gym: renewForm.gym_fee,
+    cls: renewForm.class_fee,
+    pt: renewForm.pt_fee,
+    other: renewForm.other_fee,
+    discount: renewForm.discount_amount,
+  });
+
+  const openAddModal = () => {
+    setFormError("");
+    const firstPlan = plans[0];
+    setAddForm({
+      reg_no: "",
+      account_status: mode === "inactive" ? "inactive" : "active",
+      full_name: "",
+      father_husband_name: "",
+      cnic: "",
+      gender: "Male",
+      country_code: "92",
+      phone: "",
+      emergency_contact: "",
+      address: "",
+      join_date: todayStr,
+      expiry_date: "",
+      plan_id: firstPlan?.id || "",
+      registration_fee: "",
+      gym_fee: firstPlan?.price ? String(firstPlan.price) : "",
+      class_fee: "",
+      pt_fee: "",
+      pt_shift: "morning",
+      discount_amount: "0",
+      paid_amount: "",
+      payment_method: "cash",
+      initial_due: "0",
+      idempotency_key: crypto.randomUUID(),
+    });
+    setShowAdd(true);
+  };
+
+  const openEditModal = (m: MemberRecord) => {
+    setFormError("");
+    setEditForm({
+      reg_no: m.reg_no ? String(m.reg_no) : "",
+      full_name: m.full_name || "",
+      father_husband_name: m.father_husband_name || "",
+      cnic: m.cnic || "",
+      gender: m.gender || "Male",
+      phone: m.phone || "",
+      emergency_contact: m.emergency_contact || "",
+      address: m.address || "",
+      registration_fee: String(Number(m.registration_fee || 0)),
+      plan_id: m.plan_id || "",
+      trainer_shift: m.trainer_shift || "",
+      class_enrolled: Boolean(m.class_enrolled),
+      expiry_date: toDateStr(m.expiry_date, ""),
+      status: m.status === "inactive" ? "inactive" : "active",
+      due_amount: String(Number(m.due_amount || 0)),
+      reason: "",
+    });
+    setEditing(m);
+  };
+
+  const openRenewModal = (m: MemberRecord) => {
+    setFormError("");
+    const plan = getPlanObject(m.plans);
+    setRenewForm({
+      plan_id: m.plan_id || plans[0]?.id || "",
+      billing_date: todayStr,
+      duration_days: "",
+      expiry_date: "",
+      registration_fee: "0",
+      gym_fee: plan?.price ? String(plan.price) : "",
+      class_fee: "",
+      pt_fee: "",
+      pt_shift: m.trainer_shift === "evening" ? "evening" : "morning",
+      other_desc: "",
+      other_fee: "",
+      discount_amount: "0",
+      paid_amount: "",
+      payment_method: "cash",
+      notes: "",
+      update_registration_fee: false,
+      idempotency_key: crypto.randomUUID(),
+    });
+    setRenewing(m);
+  };
+
+  const handleAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFormError("");
+    try {
+      const res = await fetch("/api/gym", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "add_member", ...addForm }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setFormError(data.error || "Could not save member.");
+        return;
+      }
+      const created = data.member as MemberRecord;
+      setMembers((prev) => [created, ...prev]);
+      setShowAdd(false);
+
+      const invNo = String(data.invoice?.invoice_no || "");
+      const paidAmt = Number(data.invoice?.paid_amount || 0);
+      const totalAmt = Number(data.invoice?.total_amount || 0);
+      setToast({
+        tone: "success",
+        text: `${created.full_name} saved${invNo ? ` • One combined invoice: ${invNo}` : ""}.`,
+        waAction:
+          paidAmt > 0 && created.phone
+            ? {
+                memberId: created.id,
+                phone: created.phone,
+                type: "payment_confirmation",
+                dedupeKey: buildNotificationDedupeKey(
+                  created.id,
+                  "payment_confirmation",
+                  String(data.invoice?.payment_id || invNo)
+                ),
+                message: buildPaymentConfirmationMessage({
+                  gymName,
+                  memberName: created.full_name || "Member",
+                  invoiceNo: invNo,
+                  paidAmount: paidAmt,
+                  totalAmount: totalAmt,
+                  dueAmount: Number(created.due_amount || 0),
+                  expiryDate: toDateStr(created.expiry_date, ""),
+                  items: (data.items || []) as Array<{
+                    description: string;
+                    amount: number;
+                  }>,
+                }),
+                label: "Send Payment Confirmation",
+                invoiceId: data.invoice?.invoice_id || null,
+                paymentId: data.invoice?.payment_id || null,
+              }
+            : undefined,
+      });
+      router.refresh();
+    } catch {
+      setFormError("Network error. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const res = await fetch("/api/gym", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "edit_member",
+          member_id: editing.id,
+          ...editForm,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setFormError(data.error || "Could not update member.");
+        return;
+      }
+      const updated = data.member as MemberRecord;
+      setMembers((prev) =>
+        prev.map((m) => (m.id === updated.id ? updated : m))
+      );
+      setEditing(null);
+      setToast({
+        tone: "success",
+        text: `Updated ${updated.full_name}. Search and scroll position preserved.`,
+      });
+      router.refresh();
+    } catch {
+      setFormError("Network error. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRenewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renewing) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const res = await fetch("/api/gym", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "renew_member",
+          member_id: renewing.id,
+          ...renewForm,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setFormError(data.error || "Could not renew member.");
+        return;
+      }
+      const updated = data.member as MemberRecord;
+      setMembers((prev) =>
+        prev.map((m) => (m.id === updated.id ? updated : m))
+      );
+      setRenewing(null);
+
+      const invNo = String(data.invoice?.invoice_no || "");
+      const paidAmt = Number(data.invoice?.paid_amount || 0);
+      const totalAmt = Number(data.invoice?.total_amount || 0);
+      setToast({
+        tone: "success",
+        text: `Renewed ${updated.full_name} until ${toDateStr(updated.expiry_date, "")}${
+          invNo ? ` • Invoice ${invNo}` : ""
+        }.`,
+        waAction:
+          paidAmt > 0 && updated.phone
+            ? {
+                memberId: updated.id,
+                phone: updated.phone,
+                type: "payment_confirmation",
+                dedupeKey: buildNotificationDedupeKey(
+                  updated.id,
+                  "payment_confirmation",
+                  String(data.invoice?.payment_id || invNo)
+                ),
+                message: buildPaymentConfirmationMessage({
+                  gymName,
+                  memberName: updated.full_name || "Member",
+                  invoiceNo: invNo,
+                  paidAmount: paidAmt,
+                  totalAmount: totalAmt,
+                  dueAmount: Number(updated.due_amount || 0),
+                  expiryDate: toDateStr(updated.expiry_date, ""),
+                  items: (data.items || []) as Array<{
+                    description: string;
+                    amount: number;
+                  }>,
+                }),
+                label: "Send Payment Confirmation",
+                invoiceId: data.invoice?.invoice_id || null,
+                paymentId: data.invoice?.payment_id || null,
+              }
+            : undefined,
+      });
+      router.refresh();
+    } catch {
+      setFormError("Network error. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDecisionSubmit = async () => {
+    if (!deciding) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const res = await fetch("/api/gym", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "owner_decision",
+          member_id: deciding.member.id,
+          decision: deciding.decision,
+          notes: decisionNote,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setFormError(data.error || "Could not record decision.");
+        return;
+      }
+      const updated = data.member as MemberRecord;
+      setMembers((prev) =>
+        prev.map((m) => (m.id === updated.id ? updated : m))
+      );
+      const decisionType = deciding.decision;
+      setDeciding(null);
+      setDecisionNote("");
+      setToast({
+        tone: "success",
+        text: `${updated.full_name} ${
+          decisionType === "marked_inactive" ? "marked Inactive" : "kept Active"
+        }. Decision recorded in history.`,
+        waAction: updated.phone
+          ? {
+              memberId: updated.id,
+              phone: updated.phone,
+              type:
+                decisionType === "marked_inactive"
+                  ? "status_inactive"
+                  : "status_active",
+              dedupeKey: buildNotificationDedupeKey(
+                updated.id,
+                decisionType === "marked_inactive"
+                  ? "status_inactive"
+                  : "status_active",
+                todayStr
+              ),
+              message: buildStatusDecisionMessage({
+                gymName,
+                memberName: updated.full_name || "Member",
+                decision: decisionType,
+                expiryDate: toDateStr(updated.expiry_date, ""),
+              }),
+              label: "Notify on WhatsApp",
+            }
+          : undefined,
+      });
+      router.refresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteConfirm = async () => {
+    if (!deleting) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const res = await fetch("/api/gym", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete_member", member_id: deleting.id }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setFormError(data.error || "Could not delete member.");
+        return;
+      }
+      setMembers((prev) => prev.filter((m) => m.id !== deleting.id));
+      setDeleting(null);
+      setToast({ tone: "success", text: `${deleting.full_name} deleted.` });
+      router.refresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCheckIn = async (m: MemberRecord) => {
+    setBusyId(m.id);
+    try {
+      const res = await fetch("/api/gym", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "check_in",
+          member_id: m.id,
+          check_in_date: todayStr,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setToast({ tone: "error", text: data.error || "Check-in failed." });
+        return;
+      }
+      setCheckedInMap((prev) => ({
+        ...prev,
+        [m.id]: String(data.created_at || "marked"),
+      }));
+      setToast({
+        tone: data.warning ? "warning" : "success",
+        text: data.message || `${m.full_name} checked in.`,
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const filterChips =
+    mode === "expired"
+      ? [
+          { id: "all", label: `All (${expiredStats.grace + expiredStats.pending + expiredStats.kept})` },
+          { id: "pending_decision", label: `Pending Decision (${expiredStats.pending})` },
+          { id: "grace_period", label: `7-Day Grace (${expiredStats.grace})` },
+          { id: "kept_active", label: `Kept Active (${expiredStats.kept})` },
+        ]
+      : [
+          { id: "all", label: "All" },
+          { id: "expiring", label: "Expiring Soon (2d)" },
+          { id: "dues", label: "Has Dues" },
+          { id: "morning", label: "Morning Shift" },
+          { id: "evening", label: "Evening Shift" },
+        ];
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">{description}</p>
+        </div>
+        <button
+          type="button"
+          onClick={openAddModal}
+          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-500 text-zinc-950 hover:bg-emerald-400 transition-colors"
+        >
+          <UserPlus className="h-4 w-4" />
+          Register Member
+        </button>
+      </div>
+
+      {/* Controls (pure client state — never reloads or scrolls to top) */}
+      <div className="rounded-xl border bg-card/70 p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {filterChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setSubFilter(chip.id)}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                subFilter === chip.id
+                  ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
+                  : "bg-background hover:bg-muted text-muted-foreground"
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search Reg #, name, phone, CNIC..."
+            className="w-full pl-9 pr-8 py-1.5 text-sm border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label="Clear search"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Priority-Sorted Members Table */}
+      <div className="rounded-xl border bg-card/70 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="border-b bg-muted/30 text-xs uppercase text-muted-foreground">
+              <tr>
+                <th className="p-3">Reg #</th>
+                <th className="p-3">Member</th>
+                <th className="p-3">Plan & Fees</th>
+                <th className="p-3">Expiry / Days</th>
+                <th className="p-3">Status</th>
+                <th className="p-3">Dues</th>
+                <th className="p-3">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {categorizedMembers.length > 0 ? (
+                categorizedMembers.map((m) => {
+                  const life = getMemberLifecycle(m, todayStr);
+                  const plan = getPlanObject(m.plans);
+                  const expStr = toDateStr(m.expiry_date, "");
+                  const joinStr = toDateStr(m.join_date, "");
+                  const dueAmt = Number(m.due_amount || 0);
+                  const checkedInAt = checkedInMap[m.id];
+                  const showWelcome = isEligibleForWelcome(m, nowMs);
+                  const welcomeKey = buildNotificationDedupeKey(
+                    m.id,
+                    "welcome",
+                    joinStr || "reg"
+                  );
+                  const reminderType: NotificationRecord["notification_type"] =
+                    life.state === "grace_period" ||
+                    life.state === "pending_decision"
+                      ? "grace_overdue"
+                      : "expiry_2d";
+                  const reminderKey = buildNotificationDedupeKey(
+                    m.id,
+                    reminderType,
+                    `${expStr}:${todayStr}`
+                  );
+                  const reminderMode = life.isInactive
+                    ? "inactive"
+                    : life.state === "grace_period"
+                    ? "grace_overdue"
+                    : life.isExpired
+                    ? "expired"
+                    : life.state === "expiring_soon"
+                    ? "expiring"
+                    : "active";
+
+                  return (
+                    <tr
+                      key={m.id}
+                      className="border-b hover:bg-muted/20 transition-colors align-top"
+                    >
+                      <td className="p-3 font-mono text-xs font-bold text-emerald-500">
+                        {m.reg_no ? `#${m.reg_no}` : "—"}
+                      </td>
+                      <td className="p-3">
+                        <div className="font-semibold flex items-center gap-1.5 flex-wrap">
+                          <span>{m.full_name}</span>
+                          {m.trainer_shift === "morning" && m.class_enrolled && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-400">
+                              Morning Class
+                            </span>
+                          )}
+                          {m.trainer_shift === "morning" && !m.class_enrolled && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-cyan-500/15 text-cyan-400">
+                              Morning PT
+                            </span>
+                          )}
+                          {m.trainer_shift === "evening" && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-indigo-500/15 text-indigo-400">
+                              Evening PT
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {m.phone || "No phone"}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Joined: {joinStr || "—"}
+                        </div>
+                      </td>
+                      <td className="p-3 text-xs">
+                        <div className="font-medium">
+                          {plan?.name || "Custom Plan"}
+                        </div>
+                        {plan?.plan_type && (
+                          <div className="text-muted-foreground">
+                            {plan.plan_type}
+                          </div>
+                        )}
+                        <div className="text-muted-foreground mt-0.5">
+                          Reg Fee: {Number(m.registration_fee || 0) > 0
+                            ? formatCurrency(m.registration_fee)
+                            : "Nil"}
+                        </div>
+                      </td>
+                      <td className="p-3 text-xs">
+                        <div className="font-mono font-medium">
+                          {expStr || "—"}
+                        </div>
+                        <div
+                          className={`mt-0.5 ${
+                            life.isExpired
+                              ? "text-rose-400 font-semibold"
+                              : life.daysLeft <= 2
+                              ? "text-amber-400 font-semibold"
+                              : "text-muted-foreground"
+                          }`}
+                        >
+                          {expStr
+                            ? life.daysLeft < 0
+                              ? `${life.daysOverdue}d overdue`
+                              : life.daysLeft === 0
+                              ? "Expires today"
+                              : `${life.daysLeft}d left`
+                            : "No expiry"}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${life.badgeClass}`}
+                        >
+                          {life.badgeLabel}
+                        </span>
+                        {notifByKey.has(reminderKey) && (
+                          <div className="text-[10px] text-emerald-500 mt-1">
+                            Reminder{" "}
+                            {notifByKey.get(reminderKey)?.status === "sent"
+                              ? "sent"
+                              : "opened"}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-xs">
+                        {dueAmt > 0 ? (
+                          <span className="font-semibold text-amber-500">
+                            {formatCurrency(dueAmt)}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-500 font-medium">
+                            Paid
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {/* Attendance */}
+                          {!life.isInactive &&
+                            (checkedInAt ? (
+                              <span className="px-2 py-1 text-[11px] font-semibold rounded-md bg-blue-500/15 text-blue-400 border border-blue-500/30">
+                                ✓ Inside{" "}
+                                {checkedInAt !== "marked"
+                                  ? formatTimePKT(checkedInAt)
+                                  : ""}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyId === m.id}
+                                onClick={() => handleCheckIn(m)}
+                                className="px-2 py-1 text-[11px] font-medium rounded-md border hover:bg-muted disabled:opacity-50"
+                              >
+                                Check In
+                              </button>
+                            ))}
+
+                          {/* Renew / Record Fee */}
+                          <button
+                            type="button"
+                            onClick={() => openRenewModal(m)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/25"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            {life.isInactive ? "Activate" : "Renew"}
+                          </button>
+
+                          {/* Welcome Button — STRICT 3-day rule */}
+                          {showWelcome && (
+                            <WhatsAppAction
+                              memberId={m.id}
+                              phone={m.phone}
+                              notificationType="welcome"
+                              dedupeKey={welcomeKey}
+                              message={buildWelcomeMessage(
+                                gymName,
+                                m.full_name || "Member",
+                                joinStr,
+                                expStr,
+                                m.reg_no
+                              )}
+                              label="Welcome"
+                              existingNotification={notifByKey.get(welcomeKey)}
+                              onLogged={handleNotificationLogged}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border border-teal-500/30 bg-teal-500/10 text-teal-400 hover:bg-teal-500/20"
+                            />
+                          )}
+
+                          {/* Remind Button */}
+                          <WhatsAppAction
+                            memberId={m.id}
+                            phone={m.phone}
+                            notificationType={reminderType}
+                            dedupeKey={reminderKey}
+                            message={buildFeeReminderMessage({
+                              gymName,
+                              memberName: m.full_name || "Member",
+                              expiryDate: expStr,
+                              dueAmount: dueAmt,
+                              mode: reminderMode,
+                              daysLeft: life.daysLeft,
+                              daysOverdue: life.daysOverdue,
+                              paymentAccounts,
+                            })}
+                            label={
+                              life.state === "expiring_soon"
+                                ? `Remind (${life.daysLeft === 0 ? "Today" : `${life.daysLeft}d`})`
+                                : life.isExpired
+                                ? "Remind"
+                                : "WhatsApp"
+                            }
+                            existingNotification={notifByKey.get(reminderKey)}
+                            onLogged={handleNotificationLogged}
+                            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border ${
+                              life.isExpired || life.state === "expiring_soon"
+                                ? "border-amber-500/40 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25"
+                                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
+                            }`}
+                          />
+
+                          {/* Owner Decisions during 7-day grace / overdue */}
+                          {isOwner && life.needsOwnerDecision && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFormError("");
+                                  setDecisionNote("");
+                                  setDeciding({ member: m, decision: "kept_active" });
+                                }}
+                                className="px-2 py-1 text-[11px] font-semibold rounded-md border border-blue-500/35 bg-blue-500/15 text-blue-400 hover:bg-blue-500/25"
+                              >
+                                Keep Active
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFormError("");
+                                  setDecisionNote("");
+                                  setDeciding({
+                                    member: m,
+                                    decision: "marked_inactive",
+                                  });
+                                }}
+                                className="px-2 py-1 text-[11px] font-semibold rounded-md border border-rose-500/35 bg-rose-500/15 text-rose-400 hover:bg-rose-500/25"
+                              >
+                                Make Inactive
+                              </button>
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(m)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border hover:bg-muted"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            Edit
+                          </button>
+
+                          <Link
+                            href={`/protected/members/${m.id}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-blue-500/30 text-blue-400 hover:bg-blue-500/10"
+                          >
+                            <History className="h-3 w-3" />
+                            History
+                          </Link>
+
+                          {isOwner && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormError("");
+                                setDeleting(m);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              ) : (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="p-10 text-center text-sm text-muted-foreground"
+                  >
+                    No members match this view right now.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* ADD MEMBER MODAL (Single Combined Invoice) */}
+      {showAdd && (
+        <Modal
+          title="Register New Member"
+          subtitle={`Next auto Reg #: #${nextRegNo} • Generates ONE combined invoice`}
+          onClose={() => setShowAdd(false)}
+        >
+          <form onSubmit={handleAddSubmit} className="space-y-3">
+            {formError && <ErrorBox text={formError} />}
+            <div className="grid grid-cols-2 gap-2.5">
+              <Field label="Reg # (blank = auto)">
+                <input
+                  type="number"
+                  min={1}
+                  value={addForm.reg_no}
+                  onChange={(e) => setAddForm({ ...addForm, reg_no: e.target.value })}
+                  placeholder={`Auto (${nextRegNo})`}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Account Status">
+                <select
+                  value={addForm.account_status}
+                  onChange={(e) =>
+                    setAddForm({ ...addForm, account_status: e.target.value })
+                  }
+                  className={inputCls}
+                >
+                  <option value="active">Active (Create Invoice)</option>
+                  <option value="inactive">Inactive (Old Member — No Invoice)</option>
+                </select>
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Field label="Full Name *">
+                <input
+                  required
+                  value={addForm.full_name}
+                  onChange={(e) => setAddForm({ ...addForm, full_name: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Father / Husband Name">
+                <input
+                  value={addForm.father_husband_name}
+                  onChange={(e) =>
+                    setAddForm({ ...addForm, father_husband_name: e.target.value })
+                  }
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Field label="Phone / WhatsApp *">
+                <div className="flex gap-1.5">
+                  <select
+                    value={addForm.country_code}
+                    onChange={(e) =>
+                      setAddForm({ ...addForm, country_code: e.target.value })
+                    }
+                    className="p-2 text-xs border rounded-lg bg-background w-24 shrink-0"
+                  >
+                    {COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    required
+                    value={addForm.phone}
+                    onChange={(e) => setAddForm({ ...addForm, phone: e.target.value })}
+                    placeholder="300 1234567"
+                    className={inputCls}
+                  />
+                </div>
+              </Field>
+              <Field label="CNIC">
+                <input
+                  value={addForm.cnic}
+                  onChange={(e) => setAddForm({ ...addForm, cnic: e.target.value })}
+                  placeholder="35202-1234567-1"
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <Field label="Gender">
+                <select
+                  value={addForm.gender}
+                  onChange={(e) => setAddForm({ ...addForm, gender: e.target.value })}
+                  className={inputCls}
+                >
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </select>
+              </Field>
+              <Field label="Join Date *">
+                <input
+                  type="date"
+                  required
+                  value={addForm.join_date}
+                  onChange={(e) => setAddForm({ ...addForm, join_date: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Expiry (auto if blank)">
+                <input
+                  type="date"
+                  value={addForm.expiry_date}
+                  onChange={(e) => setAddForm({ ...addForm, expiry_date: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Field label="Emergency Contact">
+                <input
+                  value={addForm.emergency_contact}
+                  onChange={(e) =>
+                    setAddForm({ ...addForm, emergency_contact: e.target.value })
+                  }
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Address">
+                <input
+                  value={addForm.address}
+                  onChange={(e) => setAddForm({ ...addForm, address: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <Field label="Membership Plan">
+              <select
+                value={addForm.plan_id}
+                onChange={(e) => {
+                  const chosen = plans.find((p) => p.id === e.target.value);
+                  setAddForm({
+                    ...addForm,
+                    plan_id: e.target.value,
+                    gym_fee: chosen?.price ? String(chosen.price) : addForm.gym_fee,
+                  });
+                }}
+                className={inputCls}
+              >
+                <option value="">Custom Gym Plan</option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {formatPlanOption(p)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            {addForm.account_status === "active" ? (
+              <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-2.5">
+                <div className="text-xs font-semibold text-emerald-500">
+                  Combined Invoice Line Items (type amount or Nil)
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <Field label="Registration Fee (Rs or Nil)">
+                    <input
+                      type="text"
+                      value={addForm.registration_fee}
+                      onChange={(e) =>
+                        setAddForm({ ...addForm, registration_fee: e.target.value })
+                      }
+                      placeholder="e.g. 1000 or Nil"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Gym Membership Fee (Rs or Nil)">
+                    <input
+                      type="text"
+                      value={addForm.gym_fee}
+                      onChange={(e) => setAddForm({ ...addForm, gym_fee: e.target.value })}
+                      placeholder="e.g. 3500"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Morning Class Fee (Rs or Nil)">
+                    <input
+                      type="text"
+                      value={addForm.class_fee}
+                      onChange={(e) => setAddForm({ ...addForm, class_fee: e.target.value })}
+                      placeholder="e.g. 1500 or Nil"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Personal Training Fee (Rs or Nil)">
+                    <input
+                      type="text"
+                      value={addForm.pt_fee}
+                      onChange={(e) => setAddForm({ ...addForm, pt_fee: e.target.value })}
+                      placeholder="e.g. 1000 or Nil"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <Field label="PT Trainer Shift">
+                    <select
+                      value={addForm.pt_shift}
+                      onChange={(e) => setAddForm({ ...addForm, pt_shift: e.target.value })}
+                      className={inputCls}
+                    >
+                      <option value="morning">Morning</option>
+                      <option value="evening">Evening</option>
+                    </select>
+                  </Field>
+                  <Field label="Discount (Rs)">
+                    <input
+                      type="number"
+                      min={0}
+                      value={addForm.discount_amount}
+                      onChange={(e) =>
+                        setAddForm({ ...addForm, discount_amount: e.target.value })
+                      }
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Payment Method">
+                    <select
+                      value={addForm.payment_method}
+                      onChange={(e) =>
+                        setAddForm({ ...addForm, payment_method: e.target.value })
+                      }
+                      className={inputCls}
+                    >
+                      {PAYMENT_METHODS.map((pm) => (
+                        <option key={pm.value} value={pm.value}>
+                          {pm.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs">
+                  <span>
+                    Grand Total:{" "}
+                    <strong className="text-emerald-500">
+                      {formatCurrency(addPreview.total)}
+                    </strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-muted-foreground">Paid Now:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={addPreview.total}
+                      value={addForm.paid_amount}
+                      onChange={(e) =>
+                        setAddForm({ ...addForm, paid_amount: e.target.value })
+                      }
+                      placeholder={`Full (${addPreview.total})`}
+                      className="w-28 p-1.5 text-xs border rounded-md bg-background"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5">
+                <Field label="Past Registration Fee (record only)">
+                  <input
+                    type="text"
+                    value={addForm.registration_fee}
+                    onChange={(e) =>
+                      setAddForm({ ...addForm, registration_fee: e.target.value })
+                    }
+                    placeholder="0 or Nil"
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Old Balance Due (Rs)">
+                  <input
+                    type="number"
+                    min={0}
+                    value={addForm.initial_due}
+                    onChange={(e) => setAddForm({ ...addForm, initial_due: e.target.value })}
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAdd(false)}
+                className="px-4 py-2 text-xs font-medium border rounded-lg hover:bg-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-500 text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {saving ? "Saving..." : "Save Member & Invoice"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* EDIT MEMBER MODAL (Registration Fee editable without fake payments) */}
+      {editing && (
+        <Modal
+          title={`Edit Member — ${editing.full_name}`}
+          subtitle="Updates stay on this page without resetting search or scroll."
+          onClose={() => setEditing(null)}
+        >
+          <form onSubmit={handleEditSubmit} className="space-y-3">
+            {formError && <ErrorBox text={formError} />}
+            <div className="grid grid-cols-2 gap-2.5">
+              <Field label="Full Name *">
+                <input
+                  required
+                  value={editForm.full_name}
+                  onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Phone *">
+                <input
+                  required
+                  value={editForm.phone}
+                  onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <Field label="Father / Husband Name">
+                <input
+                  value={editForm.father_husband_name}
+                  onChange={(e) =>
+                    setEditForm({ ...editForm, father_husband_name: e.target.value })
+                  }
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="CNIC">
+                <input
+                  value={editForm.cnic}
+                  onChange={(e) => setEditForm({ ...editForm, cnic: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <Field label="Emergency Contact">
+                <input
+                  value={editForm.emergency_contact}
+                  onChange={(e) =>
+                    setEditForm({ ...editForm, emergency_contact: e.target.value })
+                  }
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Gender">
+                <select
+                  value={editForm.gender}
+                  onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })}
+                  className={inputCls}
+                >
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </select>
+              </Field>
+            </div>
+            <Field label="Address">
+              <input
+                value={editForm.address}
+                onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                className={inputCls}
+              />
+            </Field>
+
+            {isOwner && (
+              <div className="rounded-lg border border-blue-500/25 bg-blue-500/5 p-3 space-y-2.5">
+                <div className="text-[11px] font-semibold text-blue-400">
+                  Owner Controls — editing Registration Fee or Expiry Date does NOT alter past revenue.
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <Field label="Reg #">
+                    <input
+                      type="number"
+                      min={1}
+                      value={editForm.reg_no}
+                      onChange={(e) => setEditForm({ ...editForm, reg_no: e.target.value })}
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Registration Fee (Rs or Nil)">
+                    <input
+                      type="text"
+                      value={editForm.registration_fee}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, registration_fee: e.target.value })
+                      }
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Status">
+                    <select
+                      value={editForm.status}
+                      onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+                      className={inputCls}
+                    >
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                    </select>
+                  </Field>
+                  <Field label="Expiry Date">
+                    <input
+                      type="date"
+                      value={editForm.expiry_date}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, expiry_date: e.target.value })
+                      }
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Pending Due (Rs)">
+                    <input
+                      type="number"
+                      min={0}
+                      value={editForm.due_amount}
+                      onChange={(e) => setEditForm({ ...editForm, due_amount: e.target.value })}
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Trainer Shift">
+                    <select
+                      value={editForm.trainer_shift}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, trainer_shift: e.target.value })
+                      }
+                      className={inputCls}
+                    >
+                      <option value="">None</option>
+                      <option value="morning">Morning</option>
+                      <option value="evening">Evening</option>
+                    </select>
+                  </Field>
+                </div>
+                <Field label="Membership Plan">
+                  <select
+                    value={editForm.plan_id}
+                    onChange={(e) => setEditForm({ ...editForm, plan_id: e.target.value })}
+                    className={inputCls}
+                  >
+                    <option value="">Custom Plan</option>
+                    {plans.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {formatPlanOption(p)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={editForm.class_enrolled}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, class_enrolled: e.target.checked })
+                    }
+                  />
+                  Enrolled in Morning Group Class
+                </label>
+                <Field label="Edit Reason (saved in audit history)">
+                  <input
+                    value={editForm.reason}
+                    onChange={(e) => setEditForm({ ...editForm, reason: e.target.value })}
+                    placeholder="e.g. Corrected registration fee typo"
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="px-4 py-2 text-xs font-medium border rounded-lg hover:bg-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-500 text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {saving ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* RENEW / ACTIVATE MODAL (Combined 1-Invoice Billing) */}
+      {renewing && (
+        <Modal
+          title={`${renewing.status === "inactive" ? "Activate" : "Renew"} — ${renewing.full_name}`}
+          subtitle="Creates ONE combined invoice for this billing period."
+          onClose={() => setRenewing(null)}
+        >
+          <form onSubmit={handleRenewSubmit} className="space-y-3">
+            {formError && <ErrorBox text={formError} />}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Field label="Membership Plan">
+                <select
+                  value={renewForm.plan_id}
+                  onChange={(e) => {
+                    const p = plans.find((x) => x.id === e.target.value);
+                    setRenewForm({
+                      ...renewForm,
+                      plan_id: e.target.value,
+                      gym_fee: p?.price ? String(p.price) : renewForm.gym_fee,
+                    });
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">Custom Plan</option>
+                  {plans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {formatPlanOption(p)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Billing Date">
+                <input
+                  type="date"
+                  value={renewForm.billing_date}
+                  onChange={(e) =>
+                    setRenewForm({ ...renewForm, billing_date: e.target.value })
+                  }
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <Field label="Duration Override (days)">
+                <input
+                  type="number"
+                  min={1}
+                  value={renewForm.duration_days}
+                  onChange={(e) =>
+                    setRenewForm({ ...renewForm, duration_days: e.target.value })
+                  }
+                  placeholder="Auto (plan days)"
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Custom New Expiry">
+                <input
+                  type="date"
+                  value={renewForm.expiry_date}
+                  onChange={(e) =>
+                    setRenewForm({ ...renewForm, expiry_date: e.target.value })
+                  }
+                  placeholder={addDays(todayStr, 30)}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <Field label="Registration Fee (Rs or Nil)">
+                  <input
+                    type="text"
+                    value={renewForm.registration_fee}
+                    onChange={(e) =>
+                      setRenewForm({ ...renewForm, registration_fee: e.target.value })
+                    }
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Gym Membership Fee (Rs or Nil)">
+                  <input
+                    type="text"
+                    value={renewForm.gym_fee}
+                    onChange={(e) => setRenewForm({ ...renewForm, gym_fee: e.target.value })}
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Morning Class Fee (Rs or Nil)">
+                  <input
+                    type="text"
+                    value={renewForm.class_fee}
+                    onChange={(e) => setRenewForm({ ...renewForm, class_fee: e.target.value })}
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Personal Training Fee (Rs or Nil)">
+                  <input
+                    type="text"
+                    value={renewForm.pt_fee}
+                    onChange={(e) => setRenewForm({ ...renewForm, pt_fee: e.target.value })}
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                <Field label="PT Shift">
+                  <select
+                    value={renewForm.pt_shift}
+                    onChange={(e) => setRenewForm({ ...renewForm, pt_shift: e.target.value })}
+                    className={inputCls}
+                  >
+                    <option value="morning">Morning</option>
+                    <option value="evening">Evening</option>
+                  </select>
+                </Field>
+                <Field label="Discount (Rs)">
+                  <input
+                    type="number"
+                    min={0}
+                    value={renewForm.discount_amount}
+                    onChange={(e) =>
+                      setRenewForm({ ...renewForm, discount_amount: e.target.value })
+                    }
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Payment Method">
+                  <select
+                    value={renewForm.payment_method}
+                    onChange={(e) =>
+                      setRenewForm({ ...renewForm, payment_method: e.target.value })
+                    }
+                    className={inputCls}
+                  >
+                    {PAYMENT_METHODS.map((pm) => (
+                      <option key={pm.value} value={pm.value}>
+                        {pm.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs">
+                <span>
+                  Grand Total:{" "}
+                  <strong className="text-emerald-500">
+                    {formatCurrency(renewPreview.total)}
+                  </strong>
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-muted-foreground">Paid Now:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={renewPreview.total}
+                    value={renewForm.paid_amount}
+                    onChange={(e) =>
+                      setRenewForm({ ...renewForm, paid_amount: e.target.value })
+                    }
+                    placeholder={`Full (${renewPreview.total})`}
+                    className="w-28 p-1.5 text-xs border rounded-md bg-background"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRenewing(null)}
+                className="px-4 py-2 text-xs font-medium border rounded-lg hover:bg-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-500 text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {saving ? "Processing..." : "Confirm & Generate Invoice"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* OWNER EXPIRY DECISION MODAL */}
+      {deciding && (
+        <Modal
+          title={
+            deciding.decision === "marked_inactive"
+              ? `Mark Inactive — ${deciding.member.full_name}`
+              : `Keep Active — ${deciding.member.full_name}`
+          }
+          subtitle="Owner decision is saved to audit logs and member history."
+          onClose={() => setDeciding(null)}
+        >
+          <div className="space-y-3">
+            {formError && <ErrorBox text={formError} />}
+            <Field label="Optional Note">
+              <textarea
+                rows={3}
+                value={decisionNote}
+                onChange={(e) => setDecisionNote(e.target.value)}
+                placeholder="e.g. Member promised to pay on Friday"
+                className={inputCls}
+              />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeciding(null)}
+                className="px-4 py-2 text-xs border rounded-lg hover:bg-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleDecisionSubmit}
+                className={`px-4 py-2 text-xs font-semibold rounded-lg text-white ${
+                  deciding.decision === "marked_inactive"
+                    ? "bg-rose-600 hover:bg-rose-500"
+                    : "bg-blue-600 hover:bg-blue-500"
+                }`}
+              >
+                {saving
+                  ? "Saving..."
+                  : deciding.decision === "marked_inactive"
+                  ? "Confirm Mark Inactive"
+                  : "Confirm Keep Active"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* DELETE CONFIRM MODAL */}
+      {deleting && (
+        <Modal
+          title={`Delete Member — ${deleting.full_name}?`}
+          subtitle="This permanently removes the member record."
+          onClose={() => setDeleting(null)}
+        >
+          <div className="space-y-3">
+            {formError && <ErrorBox text={formError} />}
+            <p className="text-xs text-muted-foreground">
+              If this member simply stopped coming, prefer{" "}
+              <strong>Make Inactive</strong> so their history stays preserved.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleting(null)}
+                className="px-4 py-2 text-xs border rounded-lg hover:bg-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleDeleteConfirm}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-500"
+              >
+                {saving ? "Deleting..." : "Delete Permanently"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Fixed Toast Notification (never jumps scroll position) */}
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border p-3.5 shadow-2xl space-y-2 ${
+            toast.tone === "error"
+              ? "bg-rose-950/95 border-rose-500/50 text-rose-200"
+              : toast.tone === "warning"
+              ? "bg-amber-950/95 border-amber-500/50 text-amber-200"
+              : "bg-card border-emerald-500/40 text-foreground"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2 text-xs">
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 mt-0.5" />
+              <span>{toast.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {toast.waAction && (
+            <div className="flex justify-end">
+              <WhatsAppAction
+                memberId={toast.waAction.memberId}
+                phone={toast.waAction.phone}
+                notificationType={toast.waAction.type}
+                dedupeKey={toast.waAction.dedupeKey}
+                message={toast.waAction.message}
+                label={toast.waAction.label}
+                relatedInvoiceId={toast.waAction.invoiceId}
+                relatedPaymentId={toast.waAction.paymentId}
+                onLogged={handleNotificationLogged}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const inputCls =
+  "w-full p-2 text-xs border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-emerald-500/40";
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="block space-y-1">
+      <span className="text-[11px] font-medium text-muted-foreground">
+        {label}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+function ErrorBox({ text }: { text: string }) {
+  return (
+    <div className="p-2.5 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg">
+      {text}
+    </div>
+  );
+}
+
+function Modal({
+  title,
+  subtitle,
+  onClose,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl rounded-xl border bg-card p-5 shadow-2xl space-y-4 my-auto max-h-[90vh] overflow-y-auto"
+      >
+        <div className="flex items-start justify-between gap-2 border-b pb-3">
+          <div>
+            <h2 className="font-bold text-base">{title}</h2>
+            {subtitle && (
+              <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-md border hover:bg-muted text-muted-foreground"
+            aria-label="Close"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
