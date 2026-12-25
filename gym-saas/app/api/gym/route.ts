@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { requireGymAccess } from "@/lib/gym-auth";
 import {
   addDays,
+  formatDateDMY,
   formatInternationalPhone,
   getMemberLifecycle,
   getPlanObject,
@@ -467,7 +468,9 @@ export async function POST(req: NextRequest) {
                 member_id: inserted.id,
                 event_type: "membership_activated",
                 title: "Membership Activated",
-                description: `${planName || "Custom Gym Plan"} (${joinDateStr} to ${expiryDateStr})`,
+                description: `${planName || "Custom Gym Plan"} (${formatDateDMY(
+                  joinDateStr
+                )} to ${formatDateDMY(expiryDateStr)})`,
                 actor_id: user.id,
                 actor_email: user.email,
                 occurred_at: registeredAt,
@@ -607,7 +610,9 @@ export async function POST(req: NextRequest) {
             member_id: memberId,
             event_type: "expiry_changed",
             title: "Expiration Date Edited",
-            description: `Changed from ${oldExpiry || "none"} to ${nextExpiry} (historical revenue unchanged)`,
+            description: `Changed from ${
+              oldExpiry ? formatDateDMY(oldExpiry) : "none"
+            } to ${formatDateDMY(nextExpiry)} (historical revenue unchanged)`,
             metadata: { previous_expiry: oldExpiry, new_expiry: nextExpiry },
             actor_id: user.id,
             actor_email: user.email,
@@ -1034,7 +1039,9 @@ export async function POST(req: NextRequest) {
         member_id: memberId,
         event_type: wasInactive ? "member_returned" : "membership_renewed",
         title: wasInactive ? "Inactive Member Returned" : "Membership Renewed",
-        description: `Previous expiry: ${oldExpiry || "none"} → New expiry: ${newExpiry}`,
+        description: `Previous expiry: ${
+          oldExpiry ? formatDateDMY(oldExpiry) : "none"
+        } → New expiry: ${formatDateDMY(newExpiry)}`,
         metadata: { previous_expiry: oldExpiry, new_expiry: newExpiry },
         actor_id: user.id,
         actor_email: user.email,
@@ -1149,7 +1156,9 @@ export async function POST(req: NextRequest) {
           member_id: targetMember.id,
           created_at: existingCi.created_at || new Date().toISOString(),
           warning: life.isExpired,
-          message: `${targetMember.full_name} is already marked Present on ${checkInDate}.`,
+          message: `${targetMember.full_name} is already marked Present on ${formatDateDMY(
+            checkInDate
+          )}.`,
         });
       }
 
@@ -1184,7 +1193,9 @@ export async function POST(req: NextRequest) {
       const msg =
         warningParts.length > 0
           ? `PRESENT (WARNING) — ${targetMember.full_name} checked in • ${warningParts.join(" • ")}`
-          : `PRESENT — ${targetMember.full_name} checked in on ${checkInDate}`;
+          : `PRESENT — ${targetMember.full_name} checked in on ${formatDateDMY(
+              checkInDate
+            )}`;
 
       return NextResponse.json({
         ok: true,
