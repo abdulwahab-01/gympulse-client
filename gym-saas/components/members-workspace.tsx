@@ -25,6 +25,7 @@ import {
   COUNTRY_CODES,
   formatCNIC,
   formatCurrency,
+  formatDateDMY,
   formatPlanOption,
   formatTimePKT,
   getMemberLifecycle,
@@ -92,7 +93,6 @@ export function MembersWorkspace({
   const [toast, setToast] = useState<ToastState | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Modals (no page reload, scroll position stays intact)
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<MemberRecord | null>(null);
   const [renewing, setRenewing] = useState<MemberRecord | null>(null);
@@ -105,7 +105,6 @@ export function MembersWorkspace({
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Add Member form state
   const [addForm, setAddForm] = useState({
     reg_no: "",
     account_status: "active",
@@ -132,7 +131,6 @@ export function MembersWorkspace({
     idempotency_key: "",
   });
 
-  // Edit Member form state
   const [editForm, setEditForm] = useState({
     reg_no: "",
     full_name: "",
@@ -152,7 +150,6 @@ export function MembersWorkspace({
     reason: "",
   });
 
-  // Renew / Combined Invoice form state
   const [renewForm, setRenewForm] = useState({
     plan_id: "",
     billing_date: todayStr,
@@ -502,7 +499,7 @@ export function MembersWorkspace({
       const paidAmt = Number(data.invoice?.paid_amount || 0);
       setToast({
         tone: "success",
-        text: `Renewed ${updated.full_name} until ${toDateStr(updated.expiry_date, "")}${
+        text: `Renewed ${updated.full_name} until ${formatDateDMY(updated.expiry_date, "")}${
           invNo ? ` • Invoice ${invNo}` : ""
         }.`,
         waAction:
@@ -811,7 +808,7 @@ export function MembersWorkspace({
                           {m.phone || "No phone"}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          Joined: {joinStr || "—"}
+                          Joined: {joinStr ? formatDateDMY(joinStr) : "—"}
                         </div>
                       </td>
                       <td className="p-3 text-xs">
@@ -832,7 +829,7 @@ export function MembersWorkspace({
                       </td>
                       <td className="p-3 text-xs">
                         <div className="font-mono font-medium">
-                          {expStr || "—"}
+                          {expStr ? formatDateDMY(expStr) : "—"}
                         </div>
                         <div
                           className={`mt-0.5 ${
@@ -880,7 +877,6 @@ export function MembersWorkspace({
                       </td>
                       <td className="p-3">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {/* Attendance */}
                           {!life.isInactive &&
                             (checkedInAt ? (
                               <span className="px-2 py-1 text-[11px] font-semibold rounded-md bg-blue-500/15 text-blue-400 border border-blue-500/30">
@@ -900,7 +896,6 @@ export function MembersWorkspace({
                               </button>
                             ))}
 
-                          {/* Renew / Record Fee */}
                           <button
                             type="button"
                             onClick={() => openRenewModal(m)}
@@ -910,7 +905,6 @@ export function MembersWorkspace({
                             {life.isInactive ? "Activate" : "Renew"}
                           </button>
 
-                          {/* Welcome Button — STRICT 3-day rule */}
                           {showWelcome && (
                             <WhatsAppAction
                               memberId={m.id}
@@ -931,7 +925,6 @@ export function MembersWorkspace({
                             />
                           )}
 
-                          {/* Remind Button */}
                           <WhatsAppAction
                             memberId={m.id}
                             phone={m.phone}
@@ -965,7 +958,6 @@ export function MembersWorkspace({
                             }`}
                           />
 
-                          {/* Owner Decisions during 7-day grace / overdue */}
                           {isOwner && life.needsOwnerDecision && (
                             <>
                               <button
