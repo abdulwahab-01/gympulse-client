@@ -461,7 +461,7 @@ export function getMemberLifecycle(
       state: "active",
       badgeLabel: "Active",
       badgeClass:
-        "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30",
+        "bg-green-500/15 text-green-700 dark:text-green-400 border border-green-500/35",
       daysLeft: 999,
       daysOverdue: 0,
       inGracePeriod: false,
@@ -524,7 +524,7 @@ export function getMemberLifecycle(
       state: "expiring_soon",
       badgeLabel: dLeft === 0 ? "Expires Today" : `Expiring in ${dLeft}d`,
       badgeClass:
-        "bg-amber-500/15 text-amber-400 border border-amber-500/30",
+        "bg-red-500/15 text-red-700 dark:text-red-400 border border-red-500/40",
       daysLeft: dLeft,
       daysOverdue: 0,
       inGracePeriod: false,
@@ -538,7 +538,7 @@ export function getMemberLifecycle(
     state: "active",
     badgeLabel: "Active",
     badgeClass:
-      "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30",
+      "bg-green-500/15 text-green-700 dark:text-green-400 border border-green-500/35",
     daysLeft: dLeft,
     daysOverdue: 0,
     inGracePeriod: false,
