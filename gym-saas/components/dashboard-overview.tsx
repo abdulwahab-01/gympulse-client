@@ -57,6 +57,9 @@ export interface DashboardMetrics {
   activeCount: number;
   inactiveCount: number;
   expiringSoonCount: number;
+  expiringTodayCount: number;
+  expiringTomorrowCount: number;
+  expiringIn2DaysCount: number;
   graceCount: number;
   pendingDecisionCount: number;
   keptActiveCount: number;
@@ -286,6 +289,64 @@ export function DashboardOverview({
     metrics.graceCount > 0 ||
     metrics.expiringSoonCount > 0;
 
+  const bannerExpiryParts: string[] = [];
+  if (metrics.expiringTodayCount > 0) {
+    bannerExpiryParts.push(
+      metrics.expiringTodayCount === 1
+        ? "1 member expires today"
+        : `${metrics.expiringTodayCount} members expire today`
+    );
+  }
+  if (metrics.expiringTomorrowCount > 0) {
+    bannerExpiryParts.push(
+      metrics.expiringTomorrowCount === 1
+        ? "1 member expires tomorrow"
+        : `${metrics.expiringTomorrowCount} members expire tomorrow`
+    );
+  }
+  if (metrics.expiringIn2DaysCount > 0) {
+    bannerExpiryParts.push(
+      metrics.expiringIn2DaysCount === 1
+        ? "1 member expires in 2 days"
+        : `${metrics.expiringIn2DaysCount} members expire in 2 days`
+    );
+  }
+
+  const cardExpiryParts: string[] = [];
+  if (metrics.expiringTodayCount > 0) {
+    cardExpiryParts.push(
+      metrics.expiringTodayCount === 1
+        ? "1 expires today"
+        : `${metrics.expiringTodayCount} expire today`
+    );
+  }
+  if (metrics.expiringTomorrowCount > 0) {
+    cardExpiryParts.push(
+      metrics.expiringTomorrowCount === 1
+        ? "1 expires tomorrow"
+        : `${metrics.expiringTomorrowCount} expire tomorrow`
+    );
+  }
+  if (metrics.expiringIn2DaysCount > 0) {
+    cardExpiryParts.push(
+      metrics.expiringIn2DaysCount === 1
+        ? "1 expires in 2 days"
+        : `${metrics.expiringIn2DaysCount} expire in 2 days`
+    );
+  }
+  const activeCardSubtext =
+    cardExpiryParts.length > 0
+      ? cardExpiryParts.join(" • ")
+      : "None expiring soon";
+
+  const remindButtonLabel =
+    metrics.expiringSoonCount === metrics.expiringTodayCount &&
+    metrics.expiringTodayCount > 0
+      ? metrics.expiringTodayCount === 1
+        ? "Remind Member Due Today"
+        : `Remind ${metrics.expiringTodayCount} Due Today`
+      : "Remind Expiring Members";
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -375,7 +436,7 @@ export function DashboardOverview({
         </div>
       </div>
 
-      {/* Follow-Up Alerts Strip (RED for 2-day fee due) */}
+      {/* Follow-Up Alerts Strip (exact counts for today, tomorrow, and 2 days) */}
       {hasAlerts && (
         <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
@@ -384,22 +445,27 @@ export function DashboardOverview({
               <div className="font-semibold text-red-700 dark:text-red-400">
                 Action Needed on Member Follow-Ups
               </div>
-              <div className="text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-muted-foreground">
                 {metrics.pendingDecisionCount > 0 && (
-                  <strong className="text-red-600 dark:text-red-400 mr-2">
-                    {metrics.pendingDecisionCount} pending owner decision
+                  <strong className="text-red-600 dark:text-red-400">
+                    {metrics.pendingDecisionCount === 1
+                      ? "1 pending owner decision"
+                      : `${metrics.pendingDecisionCount} pending owner decisions`}
                   </strong>
                 )}
                 {metrics.graceCount > 0 && (
-                  <strong className="text-amber-400 mr-2">
+                  <strong className="text-amber-400">
                     {metrics.graceCount} in 7-day grace period
                   </strong>
                 )}
-                {metrics.expiringSoonCount > 0 && (
-                  <strong className="text-red-600 dark:text-red-400">
-                    {metrics.expiringSoonCount} expiring within 2 days
+                {bannerExpiryParts.map((part) => (
+                  <strong
+                    key={part}
+                    className="text-red-600 dark:text-red-400"
+                  >
+                    {part}
                   </strong>
-                )}
+                ))}
               </div>
             </div>
           </div>
@@ -417,7 +483,7 @@ export function DashboardOverview({
                 href="/protected/members/active"
                 className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-500"
               >
-                Remind Expiring Members
+                {remindButtonLabel}
               </Link>
             )}
           </div>
@@ -458,7 +524,7 @@ export function DashboardOverview({
                 : "text-muted-foreground"
             }`}
           >
-            {metrics.expiringSoonCount} expiring in 2 days
+            {activeCardSubtext}
           </div>
         </Link>
 
