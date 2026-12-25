@@ -17,6 +17,7 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import {
   formatCurrency,
+  formatDateDMY,
   formatDateTimePKT,
   formatTimePKT,
   getMemberLifecycle,
@@ -70,6 +71,13 @@ function shiftMonth(monthKey: string, delta: number): string {
   const [y, m] = monthKey.split("-").map(Number);
   const d = new Date(Date.UTC(y, m - 1 + delta, 1));
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+}
+
+function formatDatesInText(text: string): string {
+  return text.replace(
+    /\b(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g,
+    "$3-$2-$1"
+  );
 }
 
 export function MemberHistoryView({
@@ -174,11 +182,27 @@ export function MemberHistoryView({
     timeZone: "UTC",
   });
 
-  const tabs: Array<{ id: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const tabs: Array<{
+    id: TabKey;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: "timeline", label: `Timeline (${history.length})`, icon: History },
-    { id: "memberships", label: `Plans & Renewals (${memberships.length})`, icon: Clock },
-    { id: "billing", label: `Invoices & Payments (${invoices.length})`, icon: FileText },
-    { id: "attendance", label: `Attendance (${checkIns.length})`, icon: CalendarCheck2 },
+    {
+      id: "memberships",
+      label: `Plans & Renewals (${memberships.length})`,
+      icon: Clock,
+    },
+    {
+      id: "billing",
+      label: `Invoices & Payments (${invoices.length})`,
+      icon: FileText,
+    },
+    {
+      id: "attendance",
+      label: `Attendance (${checkIns.length})`,
+      icon: CalendarCheck2,
+    },
     {
       id: "comms",
       label: isOwner
@@ -237,13 +261,13 @@ export function MemberHistoryView({
             <div className="p-2.5 rounded-lg border bg-background/70">
               <div className="text-muted-foreground">Joined</div>
               <div className="font-mono font-semibold mt-0.5">
-                {toDateStr(member.join_date, "—")}
+                {member.join_date ? formatDateDMY(member.join_date, "—") : "—"}
               </div>
             </div>
             <div className="p-2.5 rounded-lg border bg-background/70">
               <div className="text-muted-foreground">Expiry</div>
               <div className="font-mono font-semibold mt-0.5">
-                {expStr || "—"}
+                {expStr ? formatDateDMY(expStr, "—") : "—"}
               </div>
             </div>
             <div className="p-2.5 rounded-lg border bg-background/70">
@@ -264,9 +288,19 @@ export function MemberHistoryView({
         </div>
 
         <div className="text-xs text-muted-foreground px-1">
-          Current Plan: <strong className="text-foreground">{plan?.name || "Custom"}</strong>
-          {plan?.plan_type ? ` (${plan.plan_type})` : ""} • Pending Due:{" "}
-          <strong className={Number(member.due_amount || 0) > 0 ? "text-amber-400" : "text-emerald-500"}>
+          Current Plan:{" "}
+          <strong className="text-foreground">{plan?.name || "Custom"}</strong>
+          {plan?.plan_type && plan.plan_type !== plan.name
+            ? ` (${plan.plan_type})`
+            : ""}{" "}
+          • Pending Due:{" "}
+          <strong
+            className={
+              Number(member.due_amount || 0) > 0
+                ? "text-amber-400"
+                : "text-emerald-500"
+            }
+          >
             {formatCurrency(member.due_amount || 0)}
           </strong>
         </div>
@@ -295,7 +329,7 @@ export function MemberHistoryView({
         })}
       </div>
 
-      {/* TAB 1: CHRONOLOGICAL TIMELINE (Real DB Records Only) */}
+      {/* TAB 1: CHRONOLOGICAL TIMELINE */}
       {tab === "timeline" && (
         <div className="rounded-xl border bg-card/70 divide-y">
           {history.length > 0 ? (
@@ -305,7 +339,7 @@ export function MemberHistoryView({
                   <div className="font-semibold text-sm">{ev.title}</div>
                   {ev.description && (
                     <div className="text-xs text-muted-foreground">
-                      {ev.description}
+                      {formatDatesInText(ev.description)}
                     </div>
                   )}
                 </div>
@@ -346,14 +380,18 @@ export function MemberHistoryView({
                         <div className="font-semibold">
                           {mc.plan_name || "Custom Plan"}
                         </div>
-                        {mc.plan_type && (
+                        {mc.plan_type && mc.plan_type !== mc.plan_name && (
                           <div className="text-muted-foreground">{mc.plan_type}</div>
                         )}
                       </td>
-                      <td className="p-3 font-mono text-xs">{toDateStr(mc.start_date)}</td>
-                      <td className="p-3 font-mono text-xs">{toDateStr(mc.expiry_date, "—")}</td>
+                      <td className="p-3 font-mono text-xs">
+                        {formatDateDMY(mc.start_date, "—")}
+                      </td>
+                      <td className="p-3 font-mono text-xs">
+                        {formatDateDMY(mc.expiry_date, "—")}
+                      </td>
                       <td className="p-3 font-mono text-xs text-muted-foreground">
-                        {toDateStr(mc.previous_expiry_date, "—")}
+                        {formatDateDMY(mc.previous_expiry_date, "—")}
                       </td>
                       <td className="p-3 text-xs capitalize">
                         {mc.status.replace(/_/g, " ")}
@@ -374,7 +412,10 @@ export function MemberHistoryView({
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={6} className="p-8 text-center text-muted-foreground text-xs">
+                    <td
+                      colSpan={6}
+                      className="p-8 text-center text-muted-foreground text-xs"
+                    >
                       No membership cycles stored yet.
                     </td>
                   </tr>
@@ -411,7 +452,7 @@ export function MemberHistoryView({
                       </span>
                     </div>
                     <div className="text-muted-foreground">
-                      {toDateStr(inv.billing_date)} • Total:{" "}
+                      {formatDateDMY(inv.billing_date, "—")} • Total:{" "}
                       <strong className="text-foreground">
                         {formatCurrency(inv.total_amount)}
                       </strong>{" "}
@@ -449,7 +490,9 @@ export function MemberHistoryView({
                       className={`p-3.5 text-xs space-y-1 ${isVoid ? "opacity-65" : ""}`}
                     >
                       <div className="flex justify-between">
-                        <span className="font-mono">{toDateStr(p.paid_on)}</span>
+                        <span className="font-mono">
+                          {formatDateDMY(p.paid_on, "—")}
+                        </span>
                         <span
                           className={`font-bold ${
                             isVoid ? "line-through text-rose-400" : "text-emerald-500"
@@ -557,7 +600,7 @@ export function MemberHistoryView({
                   >
                     <div>
                       <span className="font-mono font-semibold text-emerald-400">
-                        {ci.checked_in_date}
+                        {formatDateDMY(ci.checked_in_date)}
                       </span>
                       {ci.created_at && (
                         <span className="text-muted-foreground ml-2">
@@ -633,7 +676,8 @@ export function MemberHistoryView({
                           {a.entity_type}: {a.action.replace(/_/g, " ")}
                         </span>
                         <span className="text-muted-foreground">
-                          {formatDateTimePKT(a.created_at)} • {a.actor_email || "owner"}
+                          {formatDateTimePKT(a.created_at)} •{" "}
+                          {a.actor_email || "owner"}
                         </span>
                       </div>
                       {a.reason && (
