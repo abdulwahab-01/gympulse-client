@@ -770,7 +770,7 @@ export function buildPaymentConfirmationMessage({
 }): string {
   return [
     `Assalam-o-Alaikum ${memberName},`,
-    `We have successfully received your membership fees.`,
+    `Your fees has been submitted successfully.`,
     ``,
     `Thank you for choosing ${gymName}. We appreciate having you as a member!`,
   ].join("\n");
