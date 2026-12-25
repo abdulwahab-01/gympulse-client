@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState, useTransition } from "react";
 import {
   AlertCircle,
   ArrowRight,
   BarChart3,
   CalendarCheck2,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClockAlert,
   FileText,
   Plus,
@@ -23,10 +25,32 @@ import {
 } from "lucide-react";
 import {
   formatCurrency,
+  pad2,
   PLAN_TYPES,
   type GymRecord,
   type PlanRecord,
 } from "@/lib/gym-helpers";
+
+const MONTH_OPTIONS = [
+  { value: "01", label: "January" },
+  { value: "02", label: "February" },
+  { value: "03", label: "March" },
+  { value: "04", label: "April" },
+  { value: "05", label: "May" },
+  { value: "06", label: "June" },
+  { value: "07", label: "July" },
+  { value: "08", label: "August" },
+  { value: "09", label: "September" },
+  { value: "10", label: "October" },
+  { value: "11", label: "November" },
+  { value: "12", label: "December" },
+];
+
+function shiftMonthKey(monthKey: string, delta: number): string {
+  const [y, m] = monthKey.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+}
 
 export interface DashboardMetrics {
   totalMembers: number;
@@ -38,6 +62,7 @@ export interface DashboardMetrics {
   keptActiveCount: number;
   todayAttendance: number;
   totalDues: number;
+  selectedMonth: string;
   monthLabel: string;
   gymRevenue: number;
   morningPtRevenue: number;
@@ -66,6 +91,7 @@ export function DashboardOverview({
   initialPlans,
 }: DashboardOverviewProps) {
   const router = useRouter();
+  const [isPendingMonth, startTransition] = useTransition();
   const [gymInfo, setGymInfo] = useState<GymRecord>(gym);
   const [plans, setPlans] = useState<PlanRecord[]>(initialPlans);
 
@@ -90,7 +116,37 @@ export function DashboardOverview({
   const [togglingBio, setTogglingBio] = useState(false);
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
-  const [toast, setToast] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [toast, setToast] = useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(
+      () => setToast(null),
+      toast.tone === "error" ? 4000 : 2500
+    );
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const currentMonthKey = todayStr.slice(0, 7);
+  const currentYear = Number(currentMonthKey.slice(0, 4));
+  const [selYearStr, selMonthStr] = metrics.selectedMonth.split("-");
+  const selYearNum = Number(selYearStr);
+  const yearOptions = Array.from(
+    new Set([currentYear - 2, currentYear - 1, currentYear, currentYear + 1, selYearNum])
+  ).sort((a, b) => a - b);
+
+  const goToMonth = (nextKey: string) => {
+    startTransition(() => {
+      if (nextKey === currentMonthKey) {
+        router.push("/protected", { scroll: false });
+      } else {
+        router.push(`/protected?month=${nextKey}`, { scroll: false });
+      }
+    });
+  };
 
   const handleSaveGym = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,7 +172,7 @@ export function DashboardOverview({
         payment_accounts: gymForm.payment_accounts.trim() || null,
       }));
       setEditingGym(false);
-      setToast({ tone: "success", text: "Gym settings and payment accounts saved." });
+      setToast({ tone: "success", text: "Saved" });
       router.refresh();
     } catch {
       setFormError("Network error. Please try again.");
@@ -135,7 +191,10 @@ export function DashboardOverview({
       });
       const data = await res.json();
       if (!data.ok) {
-        setToast({ tone: "error", text: data.error || "Could not toggle biometric gate." });
+        setToast({
+          tone: "error",
+          text: data.error || "Could not toggle biometric gate.",
+        });
         return;
       }
       setGymInfo((prev) => ({
@@ -144,7 +203,7 @@ export function DashboardOverview({
       }));
       setToast({
         tone: "success",
-        text: `Biometric Gate turned ${data.biometric_enabled ? "ON" : "OFF"}.`,
+        text: `Biometric ${data.biometric_enabled ? "ON" : "OFF"}`,
       });
     } finally {
       setTogglingBio(false);
@@ -175,9 +234,14 @@ export function DashboardOverview({
       if (data.plan) {
         setPlans((prev) => [...prev, data.plan as PlanRecord]);
       }
-      setPlanForm({ name: "", plan_type: "With Cardio", duration_days: "30", price: "" });
+      setPlanForm({
+        name: "",
+        plan_type: "With Cardio",
+        duration_days: "30",
+        price: "",
+      });
       setShowAddPlan(false);
-      setToast({ tone: "success", text: "Membership plan added." });
+      setToast({ tone: "success", text: "Plan added" });
     } catch {
       setFormError("Network error. Please try again.");
     } finally {
@@ -199,11 +263,14 @@ export function DashboardOverview({
       });
       const data = await res.json();
       if (!data.ok) {
-        setToast({ tone: "error", text: data.error || "Could not delete plan." });
+        setToast({
+          tone: "error",
+          text: data.error || "Could not delete plan.",
+        });
         return;
       }
       setPlans((prev) => prev.filter((p) => p.id !== plan.id));
-      setToast({ tone: "success", text: `Deleted plan "${plan.name || "Plan"}".` });
+      setToast({ tone: "success", text: "Plan deleted" });
     } finally {
       setBusyPlanId(null);
     }
@@ -234,7 +301,9 @@ export function DashboardOverview({
           <p className="text-xs sm:text-sm text-muted-foreground">
             {gymInfo.address || "Gym Operations"}
             {gymInfo.phone ? ` • ${gymInfo.phone}` : ""}
-            {isOwner && gymInfo.manager_email ? ` • Manager: ${gymInfo.manager_email}` : ""}
+            {isOwner && gymInfo.manager_email
+              ? ` • Manager: ${gymInfo.manager_email}`
+              : ""}
             {isOwner && (
               <span className="ml-2">
                 {gymInfo.payment_accounts?.trim() ? (
@@ -262,7 +331,11 @@ export function DashboardOverview({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-500/35 bg-blue-500/15 text-blue-400 hover:bg-blue-500/25"
           >
             <CalendarCheck2 className="h-3.5 w-3.5" />
-            Today: {metrics.todayAttendance}/{metrics.activeCount + metrics.graceCount + metrics.pendingDecisionCount + metrics.keptActiveCount}
+            Today: {metrics.todayAttendance}/
+            {metrics.activeCount +
+              metrics.graceCount +
+              metrics.pendingDecisionCount +
+              metrics.keptActiveCount}
           </Link>
 
           {isOwner && (
@@ -302,18 +375,18 @@ export function DashboardOverview({
         </div>
       </div>
 
-      {/* Follow-Up Alerts Strip */}
+      {/* Follow-Up Alerts Strip (RED for 2-day fee due) */}
       {hasAlerts && (
-        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+            <AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             <div className="text-xs sm:text-sm space-y-0.5">
-              <div className="font-semibold text-amber-400">
+              <div className="font-semibold text-red-700 dark:text-red-400">
                 Action Needed on Member Follow-Ups
               </div>
               <div className="text-muted-foreground">
                 {metrics.pendingDecisionCount > 0 && (
-                  <strong className="text-rose-400 mr-2">
+                  <strong className="text-red-600 dark:text-red-400 mr-2">
                     {metrics.pendingDecisionCount} pending owner decision
                   </strong>
                 )}
@@ -323,7 +396,7 @@ export function DashboardOverview({
                   </strong>
                 )}
                 {metrics.expiringSoonCount > 0 && (
-                  <strong className="text-foreground">
+                  <strong className="text-red-600 dark:text-red-400">
                     {metrics.expiringSoonCount} expiring within 2 days
                   </strong>
                 )}
@@ -334,7 +407,7 @@ export function DashboardOverview({
             {(metrics.pendingDecisionCount > 0 || metrics.graceCount > 0) && (
               <Link
                 href="/protected/members/expired"
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-500/20 text-rose-400 border border-rose-500/35 hover:bg-rose-500/30"
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/35 hover:bg-rose-500/30"
               >
                 Review Expired & Grace
               </Link>
@@ -342,7 +415,7 @@ export function DashboardOverview({
             {metrics.expiringSoonCount > 0 && (
               <Link
                 href="/protected/members/active"
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/35 hover:bg-amber-500/30"
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-500"
               >
                 Remind Expiring Members
               </Link>
@@ -351,7 +424,7 @@ export function DashboardOverview({
         </div>
       )}
 
-      {/* Member Overview Cards */}
+      {/* Member Overview Cards (Active = GREEN, Expiring soon = RED) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <Link
           href="/protected/members"
@@ -369,16 +442,22 @@ export function DashboardOverview({
 
         <Link
           href="/protected/members/active"
-          className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4 hover:border-emerald-500/50 transition-colors space-y-1"
+          className="rounded-xl border border-green-500/35 bg-green-500/10 p-4 hover:border-green-500/60 transition-colors space-y-1"
         >
-          <div className="flex items-center justify-between text-xs text-emerald-500">
+          <div className="flex items-center justify-between text-xs font-semibold text-green-700 dark:text-green-400">
             <span>Active Members</span>
             <UserCheck className="h-4 w-4" />
           </div>
-          <div className="text-2xl font-extrabold text-emerald-500">
+          <div className="text-2xl font-extrabold text-green-700 dark:text-green-400">
             {metrics.activeCount}
           </div>
-          <div className="text-[11px] text-muted-foreground">
+          <div
+            className={`text-[11px] ${
+              metrics.expiringSoonCount > 0
+                ? "text-red-600 dark:text-red-400 font-semibold"
+                : "text-muted-foreground"
+            }`}
+          >
             {metrics.expiringSoonCount} expiring in 2 days
           </div>
         </Link>
@@ -392,7 +471,9 @@ export function DashboardOverview({
             <ClockAlert className="h-4 w-4" />
           </div>
           <div className="text-2xl font-extrabold text-amber-400">
-            {metrics.graceCount + metrics.pendingDecisionCount + metrics.keptActiveCount}
+            {metrics.graceCount +
+              metrics.pendingDecisionCount +
+              metrics.keptActiveCount}
           </div>
           <div className="text-[11px] text-muted-foreground">
             {metrics.graceCount} grace • {metrics.pendingDecisionCount} pending
@@ -414,32 +495,92 @@ export function DashboardOverview({
         </Link>
       </div>
 
-      {/* Owner Financial Snapshot (Matches Reports & Profit 1:1) */}
+      {/* Owner Financial Snapshot with Direct Month Picker */}
       {isOwner && (
         <div className="rounded-xl border bg-card/70 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="font-bold text-base flex items-center gap-2">
                 <Wallet className="h-4 w-4 text-emerald-500" />
                 Financial Summary — {metrics.monthLabel}
               </h2>
               <p className="text-xs text-muted-foreground">
-                Matches Reports & Profit. Only completed payments count (counted strictly once).
+                Pick any month to check its totals (shows Rs. 0 if empty).
               </p>
             </div>
-            <Link
-              href="/protected/reports"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-500 hover:underline"
-            >
-              <BarChart3 className="h-3.5 w-3.5" />
-              Full Reports & Profit →
-            </Link>
+
+            {/* Direct Month / Year Picker */}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                disabled={isPendingMonth}
+                onClick={() => goToMonth(shiftMonthKey(metrics.selectedMonth, -1))}
+                className="p-1.5 rounded-lg border bg-background hover:bg-muted disabled:opacity-50"
+                title="Previous month"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+
+              <select
+                value={selMonthStr}
+                disabled={isPendingMonth}
+                onChange={(e) => goToMonth(`${selYearStr}-${e.target.value}`)}
+                aria-label="Select month"
+                className="px-2.5 py-1.5 rounded-lg border bg-background font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              >
+                {MONTH_OPTIONS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selYearStr}
+                disabled={isPendingMonth}
+                onChange={(e) => goToMonth(`${e.target.value}-${selMonthStr}`)}
+                aria-label="Select year"
+                className="px-2.5 py-1.5 rounded-lg border bg-background font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={String(y)}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={isPendingMonth}
+                onClick={() => goToMonth(shiftMonthKey(metrics.selectedMonth, 1))}
+                className="p-1.5 rounded-lg border bg-background hover:bg-muted disabled:opacity-50"
+                title="Next month"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+
+              {metrics.selectedMonth !== currentMonthKey && (
+                <button
+                  type="button"
+                  disabled={isPendingMonth}
+                  onClick={() => goToMonth(currentMonthKey)}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-500/35 text-emerald-500 font-semibold hover:bg-emerald-500/10"
+                >
+                  This Month
+                </button>
+              )}
+
+              {isPendingMonth && (
+                <span className="text-muted-foreground ml-1">Loading...</span>
+              )}
+            </div>
           </div>
 
+          {/* Top Row — Gym Fees Only */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5">
               <div className="text-[11px] uppercase font-semibold text-muted-foreground">
-                Gym Revenue (excl. PT/Class)
+                Gym Fees Only
               </div>
               <div className="text-xl font-extrabold text-emerald-500 mt-1">
                 {formatCurrency(metrics.gymRevenue)}
@@ -479,21 +620,24 @@ export function DashboardOverview({
               </div>
               <div
                 className={`text-xl font-extrabold mt-1 ${
-                  metrics.gymNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"
+                  metrics.gymNetProfit >= 0
+                    ? "text-green-600 dark:text-green-400"
+                    : "text-red-600 dark:text-red-400"
                 }`}
               >
                 {formatCurrency(metrics.gymNetProfit)}
               </div>
               <div className="text-[11px] text-muted-foreground mt-0.5">
-                Excl. PT & Class
+                Gym fees minus expenses
               </div>
             </div>
           </div>
 
+          {/* Bottom Row — Personal Training & Class Only (NO Gym Fees Added) */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
             <div className="rounded-lg border border-cyan-500/25 bg-cyan-500/5 p-3 text-xs">
               <div className="font-semibold text-cyan-400">
-                Morning Training (Separate)
+                Morning Training
               </div>
               <div className="text-lg font-bold mt-0.5">
                 {formatCurrency(morningTotal)}
@@ -503,28 +647,41 @@ export function DashboardOverview({
                 {formatCurrency(metrics.morningClassRevenue)}
               </div>
             </div>
+
             <div className="rounded-lg border border-indigo-500/25 bg-indigo-500/5 p-3 text-xs">
               <div className="font-semibold text-indigo-400">
-                Evening Training (Separate)
+                Evening Training
               </div>
               <div className="text-lg font-bold mt-0.5">
                 {formatCurrency(metrics.eveningPtRevenue)}
               </div>
               <div className="text-[11px] text-muted-foreground">
-                PT only (no group class)
+                Evening PT only (no group class)
               </div>
             </div>
-            <div className="rounded-lg border bg-muted/20 p-3 text-xs">
-              <div className="font-semibold text-muted-foreground">
-                Combined Gross Revenue
+
+            <div className="rounded-lg border border-zinc-500/30 bg-muted/20 p-3 text-xs">
+              <div className="font-semibold text-foreground">
+                Personal Training & Class Total
               </div>
               <div className="text-lg font-bold mt-0.5">
-                {formatCurrency(metrics.totalCompletedRevenue)}
+                {formatCurrency(totalPtAndClass)}
               </div>
               <div className="text-[11px] text-muted-foreground">
-                All payments (PT+Class: {formatCurrency(totalPtAndClass)}) • Voided: {metrics.voidedCount}
+                PT & Class only (gym fees not included)
+                {metrics.voidedCount > 0 ? ` • Voided: ${metrics.voidedCount}` : ""}
               </div>
             </div>
+          </div>
+
+          <div className="flex justify-end">
+            <Link
+              href="/protected/reports"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-500 hover:underline"
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              Full Reports & Profit →
+            </Link>
           </div>
         </div>
       )}
@@ -571,9 +728,12 @@ export function DashboardOverview({
         <div className="rounded-xl border bg-card/70 p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="font-bold text-base">Membership Plans ({plans.length})</h2>
+              <h2 className="font-bold text-base">
+                Membership Plans ({plans.length})
+              </h2>
               <p className="text-[11px] text-muted-foreground">
-                Base gym plans (PT & Morning Class are added on the combined invoice).
+                Base gym plans (PT & Morning Class are added on the combined
+                invoice).
               </p>
             </div>
             {isOwner && (
@@ -608,7 +768,8 @@ export function DashboardOverview({
                       )}
                     </div>
                     <div className="text-muted-foreground mt-0.5">
-                      {Number(p.duration_days || 30)} days • {formatCurrency(p.price)}
+                      {Number(p.duration_days || 30)} days •{" "}
+                      {formatCurrency(p.price)}
                     </div>
                   </div>
                   {isOwner && (
@@ -646,14 +807,18 @@ export function DashboardOverview({
                 <input
                   required
                   value={gymForm.name}
-                  onChange={(e) => setGymForm({ ...gymForm, name: e.target.value })}
+                  onChange={(e) =>
+                    setGymForm({ ...gymForm, name: e.target.value })
+                  }
                   className={inputCls}
                 />
               </Field>
               <Field label="Gym Phone / WhatsApp">
                 <input
                   value={gymForm.phone}
-                  onChange={(e) => setGymForm({ ...gymForm, phone: e.target.value })}
+                  onChange={(e) =>
+                    setGymForm({ ...gymForm, phone: e.target.value })
+                  }
                   className={inputCls}
                 />
               </Field>
@@ -662,7 +827,9 @@ export function DashboardOverview({
               <Field label="Address / City">
                 <input
                   value={gymForm.address}
-                  onChange={(e) => setGymForm({ ...gymForm, address: e.target.value })}
+                  onChange={(e) =>
+                    setGymForm({ ...gymForm, address: e.target.value })
+                  }
                   className={inputCls}
                 />
               </Field>
@@ -721,7 +888,9 @@ export function DashboardOverview({
               <input
                 required
                 value={planForm.name}
-                onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })}
+                onChange={(e) =>
+                  setPlanForm({ ...planForm, name: e.target.value })
+                }
                 placeholder="e.g. Standard Monthly"
                 className={inputCls}
               />
@@ -729,7 +898,9 @@ export function DashboardOverview({
             <Field label="Gym Fee Option">
               <select
                 value={planForm.plan_type}
-                onChange={(e) => setPlanForm({ ...planForm, plan_type: e.target.value })}
+                onChange={(e) =>
+                  setPlanForm({ ...planForm, plan_type: e.target.value })
+                }
                 className={inputCls}
               >
                 {PLAN_TYPES.map((t) => (
@@ -758,7 +929,9 @@ export function DashboardOverview({
                   min={0}
                   required
                   value={planForm.price}
-                  onChange={(e) => setPlanForm({ ...planForm, price: e.target.value })}
+                  onChange={(e) =>
+                    setPlanForm({ ...planForm, price: e.target.value })
+                  }
                   placeholder="3500"
                   className={inputCls}
                 />
@@ -784,23 +957,28 @@ export function DashboardOverview({
         </Modal>
       )}
 
-      {/* Toast */}
+      {/* Compact Auto-Dismissing Toast */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border p-3.5 shadow-2xl flex items-start gap-2.5 text-xs ${
+          className={`fixed bottom-4 right-4 z-50 rounded-lg border px-3 py-2 shadow-lg flex items-center gap-2 text-xs font-medium ${
             toast.tone === "error"
-              ? "bg-rose-950/95 border-rose-500/50 text-rose-200"
-              : "bg-card border-emerald-500/40 text-foreground"
+              ? "bg-red-950/95 border-red-500/50 text-red-100"
+              : "bg-card border-green-500/40 text-foreground"
           }`}
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 mt-0.5" />
-          <span className="flex-1">{toast.text}</span>
+          <CheckCircle2
+            className={`h-3.5 w-3.5 shrink-0 ${
+              toast.tone === "error" ? "text-red-400" : "text-green-500"
+            }`}
+          />
+          <span>{toast.text}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="opacity-70 hover:opacity-100"
+            className="opacity-60 hover:opacity-100 ml-1"
+            aria-label="Close"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3 w-3" />
           </button>
         </div>
       )}
@@ -811,7 +989,13 @@ export function DashboardOverview({
 const inputCls =
   "w-full p-2 text-xs border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-emerald-500/40";
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
   return (
     <label className="block space-y-1">
       <span className="text-[11px] font-medium text-muted-foreground">
