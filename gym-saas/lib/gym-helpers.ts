@@ -163,6 +163,8 @@ export interface ExpenseRecord {
   category: string | null;
   amount: number | null;
   expense_date: string | null;
+  is_paid?: boolean | null;
+  paid_at?: string | null;
   created_at?: string | null;
 }
 
@@ -304,6 +306,33 @@ export function formatCurrency(amount: number | null | undefined): string {
   return `Rs. ${Number(amount || 0).toLocaleString("en-US", {
     maximumFractionDigits: 2,
   })}`;
+}
+
+/**
+ * Auto-formats Pakistani CNIC as XXXXX-XXXXXXX-X while typing or pasting.
+ * Passes prev so Backspace smoothly crosses dashes without getting stuck.
+ */
+export function formatCNIC(raw: string, prev = ""): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 13);
+  if (!digits) return "";
+
+  const isDeleting = prev !== "" && raw.length < prev.length;
+
+  if (digits.length < 5) {
+    return digits;
+  }
+  if (digits.length === 5) {
+    return isDeleting ? digits : `${digits}-`;
+  }
+  if (digits.length < 12) {
+    return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+  }
+  if (digits.length === 12) {
+    return isDeleting
+      ? `${digits.slice(0, 5)}-${digits.slice(5)}`
+      : `${digits.slice(0, 5)}-${digits.slice(5, 12)}-`;
+  }
+  return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`;
 }
 
 export function getPlanObject(
@@ -722,56 +751,29 @@ export function buildFeeReminderMessage({
   return lines.join("\n");
 }
 
+/**
+ * Simple payment confirmation message — invoice image/receipt is sent separately.
+ * Extra arguments stay optional so existing callers keep working without changes.
+ */
 export function buildPaymentConfirmationMessage({
   gymName,
   memberName,
-  invoiceNo,
-  paidAmount,
-  totalAmount,
-  dueAmount = 0,
-  expiryDate,
-  items = [],
 }: {
   gymName: string;
   memberName: string;
-  invoiceNo: string;
-  paidAmount: number;
-  totalAmount: number;
+  invoiceNo?: string;
+  paidAmount?: number;
+  totalAmount?: number;
   dueAmount?: number;
   expiryDate?: string;
   items?: Array<{ description: string; amount: number }>;
 }): string {
-  const lines = [
+  return [
     `Assalam-o-Alaikum ${memberName},`,
-    `We have successfully received your membership fee.`,
+    `We have successfully received your membership fees.`,
     ``,
-    `Receipt #: ${invoiceNo}`,
-  ];
-
-  if (items.length > 0) {
-    items.forEach((it) => {
-      if (it.amount > 0) {
-        lines.push(`- ${it.description}: Rs. ${it.amount.toLocaleString("en-US")}`);
-      }
-    });
-  }
-
-  lines.push(`*Amount Received: Rs. ${paidAmount.toLocaleString("en-US")}*`);
-  if (totalAmount > paidAmount) {
-    lines.push(`Invoice Total: Rs. ${totalAmount.toLocaleString("en-US")}`);
-  }
-  if (dueAmount > 0) {
-    lines.push(`Remaining Due: Rs. ${dueAmount.toLocaleString("en-US")}`);
-  }
-  if (expiryDate) {
-    lines.push(`Valid Until: ${expiryDate}`);
-  }
-
-  lines.push(
-    ``,
-    `Thank you for choosing ${gymName}. We appreciate having you as a member!`
-  );
-  return lines.join("\n");
+    `Thank you for choosing ${gymName}. We appreciate having you as a member!`,
+  ].join("\n");
 }
 
 export function buildStatusDecisionMessage({
