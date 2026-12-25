@@ -31,26 +31,41 @@ export default async function ExpensesPage() {
 
   const supabase = await createClient();
   const allExpenses: ExpenseRecord[] = [];
+  let queryError: string | null = null;
   const pageSize = 1000;
+
   for (let page = 0; page < 5; page++) {
     const start = page * pageSize;
     const { data, error } = await supabase
       .from("expenses")
-      .select("id, gym_id, title, category, amount, expense_date, created_at")
+      .select(
+        "id, gym_id, title, category, amount, expense_date, is_paid, paid_at, created_at"
+      )
       .eq("gym_id", ctx.gym.id)
       .order("expense_date", { ascending: false })
       .order("created_at", { ascending: false })
       .range(start, start + pageSize - 1);
-    if (error || !data || data.length === 0) break;
+    if (error) {
+      queryError = error.message;
+      break;
+    }
+    if (!data || data.length === 0) break;
     allExpenses.push(...(data as ExpenseRecord[]));
     if (data.length < pageSize) break;
   }
 
   return (
-    <ExpensesWorkspace
-      gymName={String(ctx.gym.name || "Burn Lab Gym")}
-      todayStr={ctx.todayStr}
-      initialExpenses={allExpenses}
-    />
+    <div className="space-y-4">
+      {queryError && (
+        <div className="p-3.5 text-sm text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl">
+          <strong>Expenses loading error:</strong> {queryError}
+        </div>
+      )}
+      <ExpensesWorkspace
+        gymName={String(ctx.gym.name || "Burn Lab Gym")}
+        todayStr={ctx.todayStr}
+        initialExpenses={allExpenses}
+      />
+    </div>
   );
 }
