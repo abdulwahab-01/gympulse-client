@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import {
   formatCurrency,
+  formatDateDMY,
+  formatMonthMY,
   lastDayOfMonth,
   pad2,
   toDateStr,
@@ -191,7 +193,9 @@ export function ReportsWorkspace({
       return {
         start: customFrom || "1970-01-01",
         end: customTo || "2999-12-31",
-        label: `${customFrom || "Start"} to ${customTo || "End"}`,
+        label: `${customFrom ? formatDateDMY(customFrom) : "Start"} to ${
+          customTo ? formatDateDMY(customTo) : "End"
+        }`,
       };
     }
     return { start: "1970-01-01", end: "2999-12-31", label: "All Time" };
@@ -716,7 +720,9 @@ export function ReportsWorkspace({
                   const combNet = row.total - row.expenses;
                   return (
                     <tr key={row.month} className="border-b hover:bg-muted/20 text-xs">
-                      <td className="p-3 font-mono font-semibold">{row.month}</td>
+                      <td className="p-3 font-mono font-semibold">
+                        {formatMonthMY(row.month)}
+                      </td>
                       <td className="p-3 text-emerald-500 font-semibold">
                         {formatCurrency(row.gym)}
                       </td>
