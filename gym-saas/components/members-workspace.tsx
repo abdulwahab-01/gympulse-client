@@ -176,6 +176,15 @@ export function MembersWorkspace({
     setNowMs(Date.now());
   }, []);
 
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(
+      () => setToast(null),
+      toast.waAction ? 6000 : toast.tone === "error" ? 4000 : 2500
+    );
+    return () => clearTimeout(timer);
+  }, [toast]);
+
   const gymName = String(gym.name || "Burn Lab Gym");
   const paymentAccounts = String(gym.payment_accounts || "");
 
@@ -462,7 +471,7 @@ export function MembersWorkspace({
       setEditing(null);
       setToast({
         tone: "success",
-        text: `Updated ${updated.full_name}. Search and scroll position preserved.`,
+        text: `Saved — ${updated.full_name}`,
       });
       router.refresh();
     } catch {
@@ -575,7 +584,7 @@ export function MembersWorkspace({
         tone: "success",
         text: `${updated.full_name} ${
           decisionType === "marked_inactive" ? "marked Inactive" : "kept Active"
-        }. Decision recorded in history.`,
+        }`,
         waAction: updated.phone
           ? {
               memberId: updated.id,
@@ -789,7 +798,11 @@ export function MembersWorkspace({
                   return (
                     <tr
                       key={m.id}
-                      className="border-b hover:bg-muted/20 transition-colors align-top"
+                      className={`border-b transition-colors align-top ${
+                        life.state === "expiring_soon"
+                          ? "bg-red-500/10 hover:bg-red-500/15 border-l-4 border-l-red-500"
+                          : "hover:bg-muted/20"
+                      }`}
                     >
                       <td className="p-3 font-mono text-xs font-bold text-emerald-500">
                         {m.reg_no ? `#${m.reg_no}` : "—"}
@@ -843,8 +856,8 @@ export function MembersWorkspace({
                           className={`mt-0.5 ${
                             life.isExpired
                               ? "text-rose-400 font-semibold"
-                              : life.daysLeft <= 2
-                              ? "text-amber-400 font-semibold"
+                              : life.state === "expiring_soon"
+                              ? "text-red-600 dark:text-red-400 font-bold"
                               : "text-muted-foreground"
                           }`}
                         >
@@ -962,9 +975,11 @@ export function MembersWorkspace({
                             existingNotification={notifByKey.get(reminderKey)}
                             onLogged={handleNotificationLogged}
                             className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border ${
-                              life.isExpired || life.state === "expiring_soon"
+                              life.state === "expiring_soon"
+                                ? "border-red-500/50 bg-red-500/20 text-red-700 dark:text-red-400 hover:bg-red-500/30"
+                                : life.isExpired
                                 ? "border-amber-500/40 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25"
-                                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
+                                : "border-green-500/35 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20"
                             }`}
                           />
 
@@ -1830,28 +1845,37 @@ export function MembersWorkspace({
         </Modal>
       )}
 
-      {/* Fixed Toast Notification (never jumps scroll position) */}
+      {/* Compact Auto-Dismissing Toast */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border p-3.5 shadow-2xl space-y-2 ${
+          className={`fixed bottom-4 right-4 z-50 max-w-xs rounded-lg border px-3 py-2 shadow-lg space-y-1.5 ${
             toast.tone === "error"
-              ? "bg-rose-950/95 border-rose-500/50 text-rose-200"
+              ? "bg-red-950/95 border-red-500/50 text-red-100"
               : toast.tone === "warning"
               ? "bg-amber-950/95 border-amber-500/50 text-amber-200"
-              : "bg-card border-emerald-500/40 text-foreground"
+              : "bg-card border-green-500/40 text-foreground"
           }`}
         >
-          <div className="flex items-start justify-between gap-2 text-xs">
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 mt-0.5" />
+          <div className="flex items-start justify-between gap-2 text-xs font-medium">
+            <div className="flex items-start gap-1.5">
+              <CheckCircle2
+                className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
+                  toast.tone === "error"
+                    ? "text-red-400"
+                    : toast.tone === "warning"
+                    ? "text-amber-400"
+                    : "text-green-500"
+                }`}
+              />
               <span>{toast.text}</span>
             </div>
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="text-muted-foreground hover:text-foreground"
+              className="opacity-60 hover:opacity-100 mt-0.5"
+              aria-label="Close"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3 w-3" />
             </button>
           </div>
           {toast.waAction && (
