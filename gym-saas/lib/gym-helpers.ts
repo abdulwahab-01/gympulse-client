@@ -255,6 +255,53 @@ export function toDateStr(val: unknown, fallback = ""): string {
   return String(val).slice(0, 10);
 }
 
+/**
+ * Formats any YYYY-MM-DD date string, ISO timestamp, or Date into DD-MM-YYYY (e.g., 25-12-2026).
+ * Internal DB storage and date inputs remain YYYY-MM-DD for accurate sorting and comparisons.
+ */
+export function formatDateDMY(val: unknown, fallback = ""): string {
+  if (!val) return fallback;
+
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    const pureDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (pureDate) {
+      return `${pureDate[3]}-${pureDate[2]}-${pureDate[1]}`;
+    }
+  }
+
+  const d = val instanceof Date ? val : new Date(String(val));
+  if (Number.isNaN(d.getTime())) {
+    const iso = toDateStr(val, "");
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+    return fallback || String(val);
+  }
+
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Karachi",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(d);
+  const day = parts.find((p) => p.type === "day")?.value || "";
+  const month = parts.find((p) => p.type === "month")?.value || "";
+  const year = parts.find((p) => p.type === "year")?.value || "";
+  if (day && month && year) return `${day}-${month}-${year}`;
+  return fallback || String(val);
+}
+
+/**
+ * Formats YYYY-MM as MM-YYYY (e.g., 2026-12 -> 12-2026).
+ */
+export function formatMonthMY(val: unknown, fallback = ""): string {
+  if (!val) return fallback;
+  const s = String(val).trim();
+  const m = /^(\d{4})-(\d{2})$/.exec(s);
+  if (m) return `${m[2]}-${m[1]}`;
+  return s;
+}
+
 export function daysUntil(dateStr: string, todayStr: string): number {
   if (!dateStr || !todayStr) return 999;
   const [ty, tm, td] = todayStr.split("-").map(Number);
@@ -291,15 +338,9 @@ export function formatDateTimePKT(val: unknown): string {
   if (!val) return "";
   const d = new Date(String(val));
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("en-US", {
-    timeZone: "Asia/Karachi",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const datePart = formatDateDMY(d, "");
+  const timePart = formatTimePKT(d);
+  return datePart && timePart ? `${datePart}, ${timePart}` : datePart || timePart;
 }
 
 export function formatCurrency(amount: number | null | undefined): string {
@@ -649,13 +690,15 @@ export function buildWelcomeMessage(
   regNo?: number | string | null
 ): string {
   const regLine = regNo ? [`Reg #: ${regNo}`] : [];
+  const joinDisplay = formatDateDMY(joinDate, joinDate);
+  const expDisplay = formatDateDMY(expiryDate, expiryDate);
   return [
     `Assalam-o-Alaikum *${memberName}*!`,
     `Welcome to *${gymName}*! Your membership has been successfully registered.`,
     ``,
     ...regLine,
-    `Joining Date: ${joinDate}`,
-    `Valid Until: ${expiryDate}`,
+    `Joining Date: ${joinDisplay}`,
+    `Valid Until: ${expDisplay}`,
     ``,
     `*IMPORTANT NOTES / GYM RULES:*`,
     `1. Smoking and food is strictly not allowed in the premises.`,
@@ -681,7 +724,6 @@ export function buildFeeReminderMessage({
   dueAmount = 0,
   mode = "active",
   daysLeft,
-  daysOverdue,
   paymentAccounts = "",
 }: {
   gymName: string;
@@ -693,6 +735,7 @@ export function buildFeeReminderMessage({
   daysOverdue?: number;
   paymentAccounts?: string;
 }): string {
+  const expDisplay = formatDateDMY(expiryDate, expiryDate);
   const dueLine =
     dueAmount > 0
       ? ` Pending balance due: Rs. ${dueAmount.toLocaleString("en-US")}.`
@@ -700,32 +743,29 @@ export function buildFeeReminderMessage({
 
   if (mode === "active" && dueAmount <= 0) {
     return [
-      `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} is active and valid until ${expiryDate}.`,
+      `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} is active and valid until ${expDisplay}.`,
       ``,
       `Thank you for training with us!`,
       `*${gymName}*`,
     ].join("\n");
   }
 
-  let statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expires on ${expiryDate}.${dueLine}`;
+  let statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expires on ${expDisplay}.${dueLine}`;
   if (mode === "expiring") {
     const timing =
       daysLeft === 0
-        ? `expires today (${expiryDate})`
+        ? `expires today (${expDisplay})`
         : daysLeft === 1
-        ? `is going to expire tomorrow (on ${expiryDate})`
-        : `is going to expire in ${daysLeft ?? 2} days (on ${expiryDate})`;
+        ? `is going to expire tomorrow (on ${expDisplay})`
+        : `is going to expire in ${daysLeft ?? 2} days (on ${expDisplay})`;
     statusLine = `Assalam-o-Alaikum ${memberName}, Reminder: Your membership at ${gymName} ${timing}.${dueLine}`;
   } else if (mode === "grace_overdue") {
-    const graceRemaining = Math.max(0, GRACE_PERIOD_DAYS - (daysOverdue ?? 1));
-    statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expired on ${expiryDate} (${
-      daysOverdue ?? 1
-    } day(s) overdue). You are currently in our 7-day grace period (${graceRemaining} day(s) left before owner review).${dueLine}`;
+    statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expired on ${expDisplay}.${dueLine}`;
   } else if (mode === "expired") {
-    statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expired on ${expiryDate} and is pending renewal.${dueLine}`;
+    statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} expired on ${expDisplay} and is pending renewal.${dueLine}`;
   } else if (mode === "inactive") {
     statusLine = `Assalam-o-Alaikum ${memberName}, your membership at ${gymName} is currently inactive${
-      expiryDate ? ` (last valid: ${expiryDate})` : ""
+      expDisplay ? ` (last valid: ${expDisplay})` : ""
     }.${dueLine}`;
   }
 
@@ -787,11 +827,12 @@ export function buildStatusDecisionMessage({
   decision: "kept_active" | "marked_inactive";
   expiryDate?: string;
 }): string {
+  const expDisplay = formatDateDMY(expiryDate, "");
   if (decision === "kept_active") {
     return [
       `Assalam-o-Alaikum ${memberName},`,
       `Your membership at ${gymName} has been kept active by management${
-        expiryDate ? ` (current expiry date: ${expiryDate})` : ""
+        expDisplay ? ` (current expiry date: ${expDisplay})` : ""
       }.`,
       `Please renew your fee at your earliest convenience. Thank you!`,
     ].join("\n");
@@ -799,7 +840,7 @@ export function buildStatusDecisionMessage({
   return [
     `Assalam-o-Alaikum ${memberName},`,
     `Your membership at ${gymName} has been marked inactive after the grace period${
-      expiryDate ? ` (last valid: ${expiryDate})` : ""
+      expDisplay ? ` (last valid: ${expDisplay})` : ""
     }.`,
     `Whenever you are ready to return, please contact reception to reactivate your membership. Thank you!`,
   ].join("\n");
