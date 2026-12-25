@@ -15,7 +15,9 @@ import {
 import {
   EXPENSE_CATEGORIES,
   formatCurrency,
+  formatDateDMY,
   formatDateTimePKT,
+  formatMonthMY,
   toDateStr,
   type ExpenseRecord,
 } from "@/lib/gym-helpers";
@@ -256,7 +258,7 @@ export function ExpensesWorkspace({
     ];
     const rows = filtered.map((e) =>
       [
-        toDateStr(e.expense_date),
+        formatDateDMY(e.expense_date),
         e.title || "",
         e.category || "Other",
         Number(e.amount || 0),
@@ -272,7 +274,7 @@ export function ExpensesWorkspace({
     const a = document.createElement("a");
     a.href = url;
     a.download = `${gymName.replace(/\s+/g, "-").toLowerCase()}-expenses-${
-      allTime ? "all" : monthFilter
+      allTime ? "all" : formatMonthMY(monthFilter)
     }.csv`;
     a.click();
     URL.revokeObjectURL(url);
@@ -324,7 +326,7 @@ export function ExpensesWorkspace({
             {formatCurrency(summary.total)}
           </div>
           <div className="text-[11px] text-muted-foreground">
-            {summary.count} entries ({allTime ? "All Time" : monthFilter})
+            {summary.count} entries ({allTime ? "All Time" : formatMonthMY(monthFilter)})
           </div>
         </div>
 
@@ -481,7 +483,7 @@ export function ExpensesWorkspace({
                       }`}
                     >
                       <td className="p-3 font-mono text-xs">
-                        {toDateStr(exp.expense_date)}
+                        {formatDateDMY(exp.expense_date, "—")}
                       </td>
                       <td className="p-3 font-semibold">{exp.title}</td>
                       <td className="p-3 text-xs text-muted-foreground">
@@ -700,7 +702,7 @@ export function ExpensesWorkspace({
             <p className="text-xs text-muted-foreground">
               Remove <strong>{deleting.title}</strong> (
               {formatCurrency(deleting.amount)}) dated{" "}
-              {toDateStr(deleting.expense_date)}? Profit reports will update
+              {formatDateDMY(deleting.expense_date)}? Profit reports will update
               immediately.
             </p>
             {formError && (
