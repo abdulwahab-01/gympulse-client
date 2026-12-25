@@ -190,6 +190,9 @@ export default async function ProtectedDashboard({
   let activeCount = 0;
   let inactiveCount = 0;
   let expiringSoonCount = 0;
+  let expiringTodayCount = 0;
+  let expiringTomorrowCount = 0;
+  let expiringIn2DaysCount = 0;
   let graceCount = 0;
   let pendingDecisionCount = 0;
   let keptActiveCount = 0;
@@ -205,7 +208,12 @@ export default async function ProtectedDashboard({
     else if (life.state === "kept_active") keptActiveCount += 1;
     else {
       activeCount += 1;
-      if (life.state === "expiring_soon") expiringSoonCount += 1;
+      if (life.state === "expiring_soon") {
+        expiringSoonCount += 1;
+        if (life.daysLeft === 0) expiringTodayCount += 1;
+        else if (life.daysLeft === 1) expiringTomorrowCount += 1;
+        else if (life.daysLeft === 2) expiringIn2DaysCount += 1;
+      }
     }
   }
 
@@ -286,6 +294,9 @@ export default async function ProtectedDashboard({
     activeCount,
     inactiveCount,
     expiringSoonCount,
+    expiringTodayCount,
+    expiringTomorrowCount,
+    expiringIn2DaysCount,
     graceCount,
     pendingDecisionCount,
     keptActiveCount,
