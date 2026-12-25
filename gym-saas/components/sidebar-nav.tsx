@@ -47,7 +47,7 @@ type NavItem = {
   icon: React.ComponentType<{ className?: string }>;
   ownerOnly?: boolean;
   badge?: number;
-  badgeTone?: "emerald" | "amber" | "rose" | "neutral";
+  badgeTone?: "green" | "orange" | "yellow" | "rose" | "neutral";
   exact?: boolean;
 };
 
@@ -94,7 +94,7 @@ export function SidebarNav({
       label: "Active Members",
       icon: UserCheck,
       badge: counts.active,
-      badgeTone: "emerald",
+      badgeTone: "green",
     },
     {
       href: "/protected/members/inactive",
@@ -108,7 +108,7 @@ export function SidebarNav({
       label: "Expired & Grace",
       icon: ClockAlert,
       badge: counts.expired,
-      badgeTone: counts.pendingDecision > 0 ? "rose" : "amber",
+      badgeTone: counts.pendingDecision > 0 ? "rose" : "yellow",
     },
     {
       href: "/protected/attendance",
@@ -143,7 +143,10 @@ export function SidebarNav({
           pathname.startsWith("/protected/members/active") ||
           pathname.startsWith("/protected/members/inactive") ||
           pathname.startsWith("/protected/members/expired");
-        return pathname === item.href || (pathname.startsWith("/protected/members/") && !isCategorySub);
+        return (
+          pathname === item.href ||
+          (pathname.startsWith("/protected/members/") && !isCategorySub)
+        );
       }
       return pathname === item.href;
     }
@@ -151,10 +154,15 @@ export function SidebarNav({
   };
 
   const badgeColorClass = (tone: NavItem["badgeTone"]) => {
-    if (tone === "emerald") return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
-    if (tone === "amber") return "bg-amber-500/15 text-amber-400 border-amber-500/30";
-    if (tone === "rose") return "bg-rose-500/15 text-rose-400 border-rose-500/30";
-    return "bg-muted text-muted-foreground border-border";
+    if (tone === "green")
+      return "bg-green-500/15 text-green-700 dark:text-green-400 border-green-500/35";
+    if (tone === "orange")
+      return "bg-[#ff6200]/15 text-[#c2410c] dark:text-[#ff7a26] border-[#ff6200]/35";
+    if (tone === "yellow")
+      return "bg-yellow-500/15 text-yellow-700 dark:text-yellow-400 border-yellow-500/35";
+    if (tone === "rose")
+      return "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30";
+    return "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300 border-zinc-500/25";
   };
 
   const handleSignOut = async () => {
@@ -175,30 +183,32 @@ export function SidebarNav({
       <div className="flex h-full flex-col">
         {/* Brand Header */}
         <div
-          className={`flex items-center gap-3 border-b p-4 ${
+          className={`flex items-center gap-3 border-b border-border bg-gradient-to-r from-[#ff6200]/10 via-transparent to-transparent p-4 ${
             compact ? "justify-center px-2" : "justify-between"
           }`}
         >
           <Link
             href="/protected"
-            className="flex items-center gap-2.5 min-w-0"
+            className="flex items-center gap-3 min-w-0"
             title={gymName}
           >
-            <div className="h-9 w-9 shrink-0 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center overflow-hidden">
+            <div className="h-11 w-11 shrink-0 rounded-xl bg-white border-2 border-[#ff6200]/80 shadow-[0_0_14px_rgba(255,98,0,0.28)] flex items-center justify-center p-0.5 overflow-hidden">
               {logoFailed ? (
-                <Dumbbell className="h-5 w-5 text-emerald-500" />
+                <Dumbbell className="h-6 w-6 text-[#ff6200]" />
               ) : (
                 <img
                   src="/logo.png"
                   alt={gymName}
                   onError={() => setLogoFailed(true)}
-                  className="h-8 w-8 object-contain"
+                  className="h-full w-full object-contain"
                 />
               )}
             </div>
             {!compact && (
               <div className="min-w-0">
-                <div className="font-bold text-sm truncate">{gymName}</div>
+                <div className="font-bold text-sm truncate text-foreground">
+                  {gymName}
+                </div>
                 <div className="text-[11px] text-muted-foreground truncate">
                   {gymAddress || "Gym Management"}
                 </div>
@@ -230,8 +240,8 @@ export function SidebarNav({
                 title={compact ? item.label : undefined}
                 className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                   active
-                    ? "bg-emerald-500/15 text-emerald-500 border border-emerald-500/30"
-                    : "text-muted-foreground hover:text-foreground hover:bg-muted/70 border border-transparent"
+                    ? "bg-[#ff6200]/15 text-[#c2410c] dark:text-[#ff7a26] border border-[#ff6200]/45 shadow-[inset_3px_0_0_0_#ff6200]"
+                    : "text-muted-foreground hover:text-foreground hover:bg-zinc-500/10 border border-transparent"
                 } ${compact ? "justify-center px-2" : "justify-between"}`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
@@ -253,11 +263,11 @@ export function SidebarNav({
         </nav>
 
         {/* Footer: Role + Theme + Collapse + Logout */}
-        <div className="border-t p-3 space-y-2.5">
+        <div className="border-t border-border p-3 space-y-2.5">
           {!compact && (
-            <div className="px-2.5 py-2 rounded-lg bg-muted/40 border space-y-1">
+            <div className="px-2.5 py-2 rounded-lg bg-zinc-500/10 border border-border space-y-1">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                <ShieldCheck className="h-3.5 w-3.5 text-[#ff6200]" />
                 <span>{isOwner ? "Owner Account" : "Manager Account"}</span>
               </div>
               <div className="text-[11px] text-muted-foreground truncate">
@@ -298,7 +308,9 @@ export function SidebarNav({
             }`}
           >
             <LogOut className="h-4 w-4 shrink-0" />
-            {!compact && <span>{signingOut ? "Signing out..." : "Sign Out"}</span>}
+            {!compact && (
+              <span>{signingOut ? "Signing out..." : "Sign Out"}</span>
+            )}
           </button>
         </div>
       </div>
@@ -308,7 +320,7 @@ export function SidebarNav({
   return (
     <div className="min-h-screen w-full flex flex-col lg:flex-row bg-background">
       {/* Mobile Top Header */}
-      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between border-b bg-background/95 backdrop-blur px-4 py-3">
+      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between border-b bg-white/95 dark:bg-[#0c0c0f]/95 backdrop-blur px-4 py-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -320,7 +332,7 @@ export function SidebarNav({
           </button>
           <span className="font-bold text-sm truncate">{gymName}</span>
         </div>
-        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full border bg-muted/60 text-muted-foreground">
+        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full border border-[#ff6200]/35 bg-[#ff6200]/10 text-[#c2410c] dark:text-[#ff7a26]">
           {isOwner ? "Owner" : "Manager"}
         </span>
       </header>
@@ -330,9 +342,9 @@ export function SidebarNav({
         <div className="lg:hidden fixed inset-0 z-50 flex">
           <div
             onClick={() => setMobileOpen(false)}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
           />
-          <aside className="relative z-10 w-64 max-w-[82vw] h-full bg-card border-r shadow-2xl">
+          <aside className="relative z-10 w-64 max-w-[82vw] h-full bg-white dark:bg-[#0c0c0f] border-r border-border shadow-2xl">
             {renderSidebarBody(true)}
           </aside>
         </div>
@@ -340,7 +352,7 @@ export function SidebarNav({
 
       {/* Desktop Fixed-Width Sidebar */}
       <aside
-        className={`hidden lg:block shrink-0 border-r bg-card/70 backdrop-blur sticky top-0 h-screen transition-all duration-200 ${
+        className={`hidden lg:block shrink-0 border-r border-border bg-white dark:bg-[#0c0c0f] sticky top-0 h-screen transition-all duration-200 ${
           collapsed ? "w-[72px]" : "w-64"
         }`}
       >
@@ -348,7 +360,7 @@ export function SidebarNav({
       </aside>
 
       {/* Main Page Area */}
-      <main className="flex-1 min-w-0 w-full p-4 sm:p-6">
+      <main className="flex-1 min-w-0 w-full p-4 sm:p-6 dark:bg-[radial-gradient(ellipse_at_top_right,_rgba(255,98,0,0.06),_transparent_45%)]">
         <div className="w-full max-w-7xl mx-auto">{children}</div>
       </main>
     </div>
