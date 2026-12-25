@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import {
-  Ban,
   CheckCircle2,
   Copy,
   CreditCard,
   Edit3,
   FileText,
+  MessageCircle,
   Plus,
   Printer,
   Search,
@@ -21,6 +22,7 @@ import { WhatsAppAction } from "@/components/whatsapp-action";
 import {
   buildNotificationDedupeKey,
   buildPaymentConfirmationMessage,
+  buildWaUrl,
   formatCurrency,
   formatDateTimePKT,
   ITEM_TYPE_LABELS,
@@ -83,28 +85,6 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function normalizeInvoiceRows(raw: unknown[]): InvoiceRecord[] {
-  return (raw || []).map((row) => {
-    const r = row as Record<string, unknown>;
-    const memRaw = r.members;
-    const memObj = Array.isArray(memRaw) ? memRaw[0] || null : memRaw || null;
-    return {
-      ...(r as unknown as InvoiceRecord),
-      subtotal: Number(r.subtotal || 0),
-      discount_amount: Number(r.discount_amount || 0),
-      total_amount: Number(r.total_amount || 0),
-      paid_amount: Number(r.paid_amount || 0),
-      invoice_items: ((r.invoice_items as InvoiceItemRecord[]) || []).map(
-        (it) => ({
-          ...it,
-          amount: Number(it.amount || 0),
-        })
-      ),
-      members: memObj as InvoiceRecord["members"],
-    };
-  });
-}
-
 const DEFAULT_CREATE_ITEMS: EditableItem[] = [
   { item_type: "registration", description: "Registration Fee", amount: "" },
   { item_type: "gym", description: "Gym Membership Fee", amount: "" },
@@ -122,6 +102,7 @@ export function InvoicesWorkspace({
   initialNotifications,
   initialAuditLogs,
 }: InvoicesWorkspaceProps) {
+  const router = useRouter();
   const [invoices, setInvoices] = useState<InvoiceRecord[]>(initialInvoices);
   const [payments, setPayments] = useState<PaymentRecord[]>(initialPayments);
   const [notifications, setNotifications] =
@@ -138,7 +119,7 @@ export function InvoicesWorkspace({
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<InvoiceRecord | null>(null);
   const [paying, setPaying] = useState<InvoiceRecord | null>(null);
-  const [voiding, setVoiding] = useState<InvoiceRecord | null>(null);
+  const [deleting, setDeleting] = useState<InvoiceRecord | null>(null);
   const [viewing, setViewing] = useState<InvoiceRecord | null>(null);
   const [copiedImg, setCopiedImg] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
@@ -179,8 +160,8 @@ export function InvoicesWorkspace({
     idempotency_key: "",
   });
 
-  // Void Form
-  const [voidReason, setVoidReason] = useState("");
+  // Delete Reason Form (Owner Only)
+  const [deleteReason, setDeleteReason] = useState("");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -188,13 +169,22 @@ export function InvoicesWorkspace({
         setCreating(false);
         setEditing(null);
         setPaying(null);
-        setVoiding(null);
+        setDeleting(null);
         setViewing(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(
+      () => setToast(null),
+      toast.wa ? 6000 : toast.tone === "error" ? 4000 : 2500
+    );
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const gymName = String(gym.name || "Burn Lab Gym");
 
@@ -225,16 +215,21 @@ export function InvoicesWorkspace({
     setRefreshing(true);
     try {
       const supabase = createClient();
-      const [invRes, payRes, auditRes] = await Promise.all([
+      const [invRes, itemsRes, payRes, auditRes] = await Promise.all([
         supabase
           .from("invoices")
           .select(
-            "id, gym_id, member_id, membership_id, invoice_no, billing_date, subtotal, discount_amount, total_amount, paid_amount, status, notes, voided_at, void_reason, created_at, updated_at, invoice_items(id, invoice_id, item_type, description, amount), members(id, full_name, reg_no, phone, due_amount)"
+            "id, gym_id, member_id, membership_id, invoice_no, billing_date, subtotal, discount_amount, total_amount, paid_amount, status, notes, voided_at, void_reason, created_at, updated_at"
           )
           .eq("gym_id", gym.id)
           .order("billing_date", { ascending: false })
           .order("created_at", { ascending: false })
           .limit(500),
+        supabase
+          .from("invoice_items")
+          .select("id, invoice_id, item_type, description, amount")
+          .eq("gym_id", gym.id)
+          .limit(2000),
         supabase
           .from("payments")
           .select(
@@ -257,10 +252,59 @@ export function InvoicesWorkspace({
           : Promise.resolve({ data: [] }),
       ]);
 
-      if (invRes.data) setInvoices(normalizeInvoiceRows(invRes.data));
+      if (invRes.data) {
+        const itemsByInvoice = new Map<string, InvoiceItemRecord[]>();
+        for (const row of itemsRes.data || []) {
+          if (!row.invoice_id) continue;
+          const list = itemsByInvoice.get(row.invoice_id) || [];
+          list.push({
+            id: row.id,
+            invoice_id: row.invoice_id,
+            item_type: row.item_type as InvoiceItemType,
+            description: row.description,
+            amount: Number(row.amount || 0),
+          });
+          itemsByInvoice.set(row.invoice_id, list);
+        }
+
+        const merged: InvoiceRecord[] = invRes.data.map((row) => {
+          const mem = row.member_id ? membersById.get(row.member_id) : undefined;
+          return {
+            id: row.id,
+            gym_id: row.gym_id,
+            member_id: row.member_id,
+            membership_id: row.membership_id,
+            invoice_no: row.invoice_no,
+            billing_date: row.billing_date,
+            subtotal: Number(row.subtotal || 0),
+            discount_amount: Number(row.discount_amount || 0),
+            total_amount: Number(row.total_amount || 0),
+            paid_amount: Number(row.paid_amount || 0),
+            status: row.status as InvoiceRecord["status"],
+            notes: row.notes,
+            voided_at: row.voided_at,
+            void_reason: row.void_reason,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            invoice_items: itemsByInvoice.get(row.id) || [],
+            members: mem
+              ? {
+                  id: mem.id,
+                  full_name: mem.full_name,
+                  reg_no: mem.reg_no,
+                  phone: mem.phone,
+                  due_amount: mem.due_amount,
+                }
+              : null,
+          };
+        });
+        setInvoices(merged);
+      }
+
       if (payRes.data) setPayments(payRes.data as PaymentRecord[]);
-      if (isOwner && auditRes.data)
+      if (isOwner && auditRes.data) {
         setAuditLogs(auditRes.data as AuditLogRecord[]);
+      }
     } finally {
       setRefreshing(false);
     }
@@ -293,7 +337,6 @@ export function InvoicesWorkspace({
     });
   }, [invoices, statusFilter, allTime, monthFilter, searchQuery]);
 
-  // Exact Revenue = completed payments counted strictly ONCE in the chosen period
   const summary = useMemo(() => {
     const completedRevenue = payments
       .filter((p) => {
@@ -358,7 +401,13 @@ export function InvoicesWorkspace({
     setEditItems(
       items.length > 0
         ? items
-        : [{ item_type: "gym", description: "Gym Membership Fee", amount: String(inv.subtotal) }]
+        : [
+            {
+              item_type: "gym",
+              description: "Gym Membership Fee",
+              amount: String(inv.subtotal),
+            },
+          ]
     );
     setEditForm({
       discount_amount: String(Number(inv.discount_amount || 0)),
@@ -439,12 +488,13 @@ export function InvoicesWorkspace({
       }
       await refreshData();
       setCreating(false);
+      router.refresh();
 
       const mem = membersById.get(createForm.member_id);
       const invNo = String(data.invoice?.invoice_no || "");
       setToast({
         tone: "success",
-        text: `Combined invoice ${invNo} created (${formatCurrency(createTotals.total)}).`,
+        text: `Saved — ${invNo}`,
         wa:
           paidNum > 0 && mem?.phone
             ? {
@@ -518,7 +568,8 @@ export function InvoicesWorkspace({
           items: cleanItems,
           discount_amount: editTotals.discount,
           notes: editForm.notes,
-          new_paid_amount: editForm.new_paid_amount.trim() === "" ? null : effectivePaid,
+          new_paid_amount:
+            editForm.new_paid_amount.trim() === "" ? null : effectivePaid,
           reason: editForm.reason.trim() || "Invoice correction",
         }),
       });
@@ -529,9 +580,10 @@ export function InvoicesWorkspace({
       }
       await refreshData();
       setEditing(null);
+      router.refresh();
       setToast({
         tone: "success",
-        text: `Invoice ${editing.invoice_no} updated and audit log saved.`,
+        text: `Saved — ${editing.invoice_no}`,
       });
     } finally {
       setSaving(false);
@@ -569,12 +621,15 @@ export function InvoicesWorkspace({
         return;
       }
       await refreshData();
+      router.refresh();
       const mem = paying.member_id ? membersById.get(paying.member_id) : undefined;
-      const newPaidTotal = Number(data.result?.paid_amount || paying.paid_amount + amt);
+      const newPaidTotal = Number(
+        data.result?.paid_amount || paying.paid_amount + amt
+      );
       setPaying(null);
       setToast({
         tone: "success",
-        text: `Payment of ${formatCurrency(amt)} recorded on ${paying.invoice_no}.`,
+        text: `Saved — ${formatCurrency(amt)}`,
         wa:
           paying.members?.phone && paying.member_id
             ? {
@@ -605,8 +660,8 @@ export function InvoicesWorkspace({
     }
   };
 
-  const handleVoidSubmit = async () => {
-    if (!voiding) return;
+  const handleDeleteSubmit = async () => {
+    if (!deleting) return;
     setFormError("");
     setSaving(true);
     try {
@@ -614,25 +669,128 @@ export function InvoicesWorkspace({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "void_invoice",
-          invoice_id: voiding.id,
-          reason: voidReason.trim() || "Voided by owner",
+          action: "delete_invoice",
+          invoice_id: deleting.id,
+          reason: deleteReason.trim() || "Deleted by owner",
         }),
       });
       const data = await res.json();
       if (!data.ok) {
-        setFormError(data.error || "Could not void invoice.");
+        setFormError(data.error || "Could not delete invoice.");
         return;
       }
+      const deletedId = deleting.id;
+      const deletedNo = deleting.invoice_no;
+      setInvoices((prev) => prev.filter((inv) => inv.id !== deletedId));
+      setPayments((prev) => prev.filter((p) => p.invoice_id !== deletedId));
+      setDeleting(null);
+      setDeleteReason("");
       await refreshData();
-      setVoiding(null);
-      setVoidReason("");
+      router.refresh();
       setToast({
         tone: "success",
-        text: `Invoice ${voiding.invoice_no} voided. Revenue reversed; membership expiry untouched.`,
+        text: `Deleted ${deletedNo}`,
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleOpenWhatsAppFromReceipt = async (inv: InvoiceRecord) => {
+    const phone = inv.members?.phone;
+    if (!phone) {
+      setToast({
+        tone: "error",
+        text: "No phone number saved for this member.",
+      });
+      return;
+    }
+
+    const memProfile = inv.member_id ? membersById.get(inv.member_id) : undefined;
+    const dueBal =
+      inv.status === "void" ? 0 : Math.max(0, inv.total_amount - inv.paid_amount);
+    const invPayments = paymentsByInvoice.get(inv.id) || [];
+    const latestCompletedPay = invPayments.find(
+      (p) => (p.status || "completed") === "completed"
+    );
+
+    const message =
+      inv.paid_amount > 0 && inv.status !== "void"
+        ? buildPaymentConfirmationMessage({
+            gymName,
+            memberName: inv.members?.full_name || "Member",
+            invoiceNo: inv.invoice_no,
+            paidAmount: inv.paid_amount,
+            totalAmount: inv.total_amount,
+            dueAmount: dueBal,
+            expiryDate: memProfile ? toDateStr(memProfile.expiry_date, "") : "",
+            items: inv.invoice_items || [],
+          })
+        : [
+            `Assalam-o-Alaikum ${inv.members?.full_name || "Member"},`,
+            `Here is your invoice summary from *${gymName}*:`,
+            ``,
+            `Receipt #: ${inv.invoice_no}`,
+            `Date: ${toDateStr(inv.billing_date)}`,
+            ...(inv.invoice_items || []).map(
+              (it) =>
+                `- ${it.description}: Rs. ${Number(it.amount).toLocaleString("en-US")}`
+            ),
+            `Grand Total: Rs. ${inv.total_amount.toLocaleString("en-US")}`,
+            ...(dueBal > 0
+              ? [`Pending Balance: Rs. ${dueBal.toLocaleString("en-US")}`]
+              : []),
+            ``,
+            `Thank you!`,
+            `*${gymName}*`,
+          ].join("\n");
+
+    const waUrl = buildWaUrl(phone, message);
+    if (!waUrl) {
+      setToast({
+        tone: "error",
+        text: "Member phone number looks invalid for WhatsApp.",
+      });
+      return;
+    }
+
+    // Open synchronously so browsers don't block the tab
+    window.open(waUrl, "_blank", "noopener,noreferrer");
+
+    // Log silently if not already recorded
+    if (inv.member_id && inv.paid_amount > 0 && inv.status !== "void") {
+      const dedupeKey = buildNotificationDedupeKey(
+        inv.member_id,
+        "payment_confirmation",
+        String(latestCompletedPay?.id || inv.invoice_no)
+      );
+      if (!notifByKey.has(dedupeKey)) {
+        try {
+          const res = await fetch("/api/gym", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "log_notification",
+              member_id: inv.member_id,
+              notification_type: "payment_confirmation",
+              dedupe_key: dedupeKey,
+              recipient_phone: phone,
+              message_body: message,
+              related_invoice_id: inv.id,
+              related_payment_id: latestCompletedPay?.id || null,
+            }),
+          });
+          const data = await res.json();
+          if (data.ok && data.notification) {
+            setNotifications((prev) => [
+              data.notification,
+              ...prev.filter((x) => x.id !== data.notification.id),
+            ]);
+          }
+        } catch {
+          // WhatsApp tab is already open; skip background log failure
+        }
+      }
     }
   };
 
@@ -729,7 +887,7 @@ export function InvoicesWorkspace({
 
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, width, height);
-      ctx.fillStyle = inv.status === "void" ? "#dc2626" : "#10b981";
+      ctx.fillStyle = inv.status === "void" ? "#dc2626" : "#ff6200";
       ctx.fillRect(0, 0, width, 10);
 
       let y = 32;
@@ -821,10 +979,10 @@ export function InvoicesWorkspace({
       }
 
       y += 6;
-      ctx.fillStyle = inv.status === "void" ? "#fef2f2" : "#ecfdf5";
+      ctx.fillStyle = inv.status === "void" ? "#fef2f2" : "#fff7ed";
       ctx.fillRect(24, y - 16, width - 48, 48);
       ctx.textAlign = "left";
-      ctx.fillStyle = inv.status === "void" ? "#991b1b" : "#065f46";
+      ctx.fillStyle = inv.status === "void" ? "#991b1b" : "#9a3412";
       ctx.font = "bold 13px sans-serif";
       ctx.fillText(
         inv.status === "void" ? "VOIDED TOTAL" : "GRAND TOTAL",
@@ -832,9 +990,13 @@ export function InvoicesWorkspace({
         y + 13
       );
       ctx.textAlign = "right";
-      ctx.fillStyle = inv.status === "void" ? "#dc2626" : "#059669";
+      ctx.fillStyle = inv.status === "void" ? "#dc2626" : "#ea580c";
       ctx.font = "bold 18px sans-serif";
-      ctx.fillText(`Rs. ${inv.total_amount.toLocaleString("en-US")}`, width - 36, y + 14);
+      ctx.fillText(
+        `Rs. ${inv.total_amount.toLocaleString("en-US")}`,
+        width - 36,
+        y + 14
+      );
       y += 52;
 
       drawPair("Amount Paid", `Rs. ${inv.paid_amount.toLocaleString("en-US")}`, y, true);
@@ -890,12 +1052,12 @@ export function InvoicesWorkspace({
 
   const statusBadge = (status: InvoiceRecord["status"]) => {
     if (status === "paid")
-      return "bg-emerald-500/15 text-emerald-500 border-emerald-500/30";
+      return "bg-green-500/15 text-green-700 dark:text-green-400 border-green-500/35";
     if (status === "partial")
       return "bg-amber-500/15 text-amber-400 border-amber-500/30";
     if (status === "void")
       return "bg-zinc-500/20 text-zinc-400 border-zinc-500/30 line-through";
-    return "bg-rose-500/15 text-rose-400 border-rose-500/30";
+    return "bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/35";
   };
 
   return (
@@ -910,8 +1072,8 @@ export function InvoicesWorkspace({
           <p className="text-sm text-muted-foreground mt-0.5">
             One combined invoice per billing event.{" "}
             {isOwner
-              ? "As Owner, you can edit or void invoices with full audit history."
-              : "Staff can create invoices and collect payments (Edit/Void restricted to Owner)."}
+              ? "As Owner, you can edit or delete invoices with full audit history."
+              : "Staff can create invoices and collect payments (Edit/Delete restricted to Owner)."}
           </p>
         </div>
         <button
@@ -932,11 +1094,11 @@ export function InvoicesWorkspace({
           </div>
           <div className="text-2xl font-bold mt-1">{summary.count}</div>
         </div>
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5">
-          <div className="text-[11px] uppercase font-semibold text-emerald-500">
+        <div className="rounded-xl border border-green-500/35 bg-green-500/5 p-3.5">
+          <div className="text-[11px] uppercase font-semibold text-green-700 dark:text-green-400">
             Received Payments
           </div>
-          <div className="text-xl font-bold mt-1 text-emerald-500">
+          <div className="text-xl font-bold mt-1 text-green-700 dark:text-green-400">
             {formatCurrency(summary.completedRevenue)}
           </div>
           <div className="text-[10px] text-muted-foreground">
@@ -959,7 +1121,7 @@ export function InvoicesWorkspace({
         </div>
       </div>
 
-      {/* Filters (pure client state — never loses scroll) */}
+      {/* Filters */}
       <div className="rounded-xl border bg-card/70 p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {(["all", "paid", "partial", "unpaid", "void"] as const).map((st) => (
@@ -1123,7 +1285,7 @@ export function InvoicesWorkspace({
                         <div className="font-bold">
                           {formatCurrency(inv.total_amount)}
                         </div>
-                        <div className="text-emerald-500">
+                        <div className="text-green-700 dark:text-green-400">
                           Paid: {formatCurrency(inv.paid_amount)}
                         </div>
                         {balance > 0 && (
@@ -1176,6 +1338,7 @@ export function InvoicesWorkspace({
                                 existingNotification={notifByKey.get(confirmKey)}
                                 relatedInvoiceId={inv.id}
                                 relatedPaymentId={latestCompletedPay?.id || null}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border border-green-500/35 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20 disabled:opacity-60"
                                 message={buildPaymentConfirmationMessage({
                                   gymName,
                                   memberName: mem.full_name || "Member",
@@ -1198,28 +1361,29 @@ export function InvoicesWorkspace({
                             )}
 
                           {isOwner && inv.status !== "void" && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(inv)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-blue-500/30 text-blue-400 hover:bg-blue-500/10"
-                              >
-                                <Edit3 className="h-3 w-3" />
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFormError("");
-                                  setVoidReason("");
-                                  setVoiding(inv);
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
-                              >
-                                <Ban className="h-3 w-3" />
-                                Void
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(inv)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-blue-500/30 text-blue-400 hover:bg-blue-500/10"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              Edit
+                            </button>
+                          )}
+
+                          {isOwner && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormError("");
+                                setDeleteReason("");
+                                setDeleting(inv);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </button>
                           )}
                         </div>
                       </td>
@@ -1280,7 +1444,7 @@ export function InvoicesWorkspace({
                 ))
               ) : (
                 <div className="p-6 text-center text-xs text-muted-foreground">
-                  No invoice edits or voids recorded yet.
+                  No invoice edits or deletions recorded yet.
                 </div>
               )}
             </div>
@@ -1424,7 +1588,10 @@ export function InvoicesWorkspace({
                   min={0}
                   value={createForm.discount_amount}
                   onChange={(e) =>
-                    setCreateForm({ ...createForm, discount_amount: e.target.value })
+                    setCreateForm({
+                      ...createForm,
+                      discount_amount: e.target.value,
+                    })
                   }
                   className={inputCls}
                 />
@@ -1445,7 +1612,10 @@ export function InvoicesWorkspace({
                 <select
                   value={createForm.payment_method}
                   onChange={(e) =>
-                    setCreateForm({ ...createForm, payment_method: e.target.value })
+                    setCreateForm({
+                      ...createForm,
+                      payment_method: e.target.value,
+                    })
                   }
                   className={inputCls}
                 >
@@ -1617,7 +1787,9 @@ export function InvoicesWorkspace({
             <Field label="Notes">
               <input
                 value={editForm.notes}
-                onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                onChange={(e) =>
+                  setEditForm({ ...editForm, notes: e.target.value })
+                }
                 className={inputCls}
               />
             </Field>
@@ -1625,7 +1797,9 @@ export function InvoicesWorkspace({
               <input
                 required
                 value={editForm.reason}
-                onChange={(e) => setEditForm({ ...editForm, reason: e.target.value })}
+                onChange={(e) =>
+                  setEditForm({ ...editForm, reason: e.target.value })
+                }
                 placeholder="e.g. Fixed wrong PT amount entered by mistake"
                 className={inputCls}
               />
@@ -1678,7 +1852,9 @@ export function InvoicesWorkspace({
                   min={1}
                   max={Math.max(0, paying.total_amount - paying.paid_amount)}
                   value={payForm.amount}
-                  onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
+                  onChange={(e) =>
+                    setPayForm({ ...payForm, amount: e.target.value })
+                  }
                   className={inputCls}
                 />
               </Field>
@@ -1687,7 +1863,9 @@ export function InvoicesWorkspace({
                   type="date"
                   required
                   value={payForm.paid_on}
-                  onChange={(e) => setPayForm({ ...payForm, paid_on: e.target.value })}
+                  onChange={(e) =>
+                    setPayForm({ ...payForm, paid_on: e.target.value })
+                  }
                   className={inputCls}
                 />
               </Field>
@@ -1710,7 +1888,9 @@ export function InvoicesWorkspace({
             <Field label="Notes">
               <input
                 value={payForm.notes}
-                onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })}
+                onChange={(e) =>
+                  setPayForm({ ...payForm, notes: e.target.value })
+                }
                 placeholder="e.g. Cleared remaining dues via EasyPaisa"
                 className={inputCls}
               />
@@ -1735,33 +1915,32 @@ export function InvoicesWorkspace({
         </Modal>
       )}
 
-      {/* VOID INVOICE MODAL (OWNER ONLY) */}
-      {voiding && (
+      {/* DELETE INVOICE MODAL (OWNER ONLY) */}
+      {deleting && (
         <Modal
-          title={`Void Invoice — ${voiding.invoice_no}?`}
-          subtitle="Reverses linked payments from revenue and keeps an audit trail."
-          onClose={() => setVoiding(null)}
+          title={`Delete Invoice — ${deleting.invoice_no}?`}
+          subtitle="Removes this invoice and its linked payment from the list permanently."
+          onClose={() => setDeleting(null)}
         >
           <div className="space-y-3">
             {formError && <ErrorBox text={formError} />}
             <p className="text-xs text-muted-foreground">
-              The member&apos;s <strong>expiration date will NOT be changed</strong>.
-              Only the invoice and its received payment ({formatCurrency(voiding.paid_amount)})
-              will be reversed from financial reports.
+              The member&apos;s <strong>expiration date will stay unchanged</strong>.
+              Any linked payment ({formatCurrency(deleting.paid_amount)}) and balance
+              due are automatically removed from Revenue & Profit reports.
             </p>
-            <Field label="Reason for Voiding *">
+            <Field label="Reason (Optional — saved in Audit Trail)">
               <input
-                required
-                value={voidReason}
-                onChange={(e) => setVoidReason(e.target.value)}
-                placeholder="e.g. Duplicate entry / refunded to member"
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="e.g. Duplicate entry / member did not pay"
                 className={inputCls}
               />
             </Field>
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setVoiding(null)}
+                onClick={() => setDeleting(null)}
                 className="px-4 py-2 text-xs border rounded-lg hover:bg-muted"
               >
                 Cancel
@@ -1769,17 +1948,17 @@ export function InvoicesWorkspace({
               <button
                 type="button"
                 disabled={saving}
-                onClick={handleVoidSubmit}
+                onClick={handleDeleteSubmit}
                 className="px-4 py-2 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-500 disabled:opacity-60"
               >
-                {saving ? "Voiding..." : "Confirm Void Invoice"}
+                {saving ? "Deleting..." : "Delete Permanently"}
               </button>
             </div>
           </div>
         </Modal>
       )}
 
-      {/* RECEIPT PREVIEW MODAL */}
+      {/* RECEIPT PREVIEW MODAL (Print / PDF, Copy Image, WhatsApp) */}
       {viewing && (
         <Modal
           title={`Receipt Preview — ${viewing.invoice_no}`}
@@ -1905,29 +2084,45 @@ export function InvoicesWorkspace({
                 <Copy className="h-3.5 w-3.5" />
                 {copiedImg ? "✓ Copied!" : "Copy Image"}
               </button>
+              <button
+                type="button"
+                disabled={!viewing.members?.phone}
+                onClick={() => handleOpenWhatsAppFromReceipt(viewing)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-green-600 text-white hover:bg-green-500 disabled:opacity-50"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                {viewing.members?.phone ? "WhatsApp" : "No Phone"}
+              </button>
             </div>
           </div>
         </Modal>
       )}
 
-      {/* Toast */}
+      {/* Compact Auto-Dismissing Toast */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border p-3.5 shadow-2xl space-y-2 ${
+          className={`fixed bottom-4 right-4 z-50 max-w-xs rounded-lg border px-3 py-2 shadow-lg space-y-1.5 ${
             toast.tone === "error"
-              ? "bg-rose-950/95 border-rose-500/50 text-rose-200"
-              : "bg-card border-emerald-500/40 text-foreground"
+              ? "bg-red-950/95 border-red-500/50 text-red-100"
+              : "bg-card border-green-500/40 text-foreground"
           }`}
         >
-          <div className="flex items-start gap-2 text-xs">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 mt-0.5" />
-            <span className="flex-1">{toast.text}</span>
+          <div className="flex items-start justify-between gap-2 text-xs font-medium">
+            <div className="flex items-start gap-1.5">
+              <CheckCircle2
+                className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
+                  toast.tone === "error" ? "text-red-400" : "text-green-500"
+                }`}
+              />
+              <span>{toast.text}</span>
+            </div>
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="opacity-70 hover:opacity-100"
+              className="opacity-60 hover:opacity-100 mt-0.5"
+              aria-label="Close"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3 w-3" />
             </button>
           </div>
           {toast.wa && (
@@ -1941,6 +2136,7 @@ export function InvoicesWorkspace({
                 label="Send Payment Confirmation"
                 relatedInvoiceId={toast.wa.invoiceId}
                 relatedPaymentId={toast.wa.paymentId}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border border-green-500/35 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20 disabled:opacity-60"
                 onLogged={(n) =>
                   setNotifications((prev) => [
                     n,
