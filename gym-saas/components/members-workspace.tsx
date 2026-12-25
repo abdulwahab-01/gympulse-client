@@ -23,6 +23,7 @@ import {
   buildStatusDecisionMessage,
   buildWelcomeMessage,
   COUNTRY_CODES,
+  formatCNIC,
   formatCurrency,
   formatPlanOption,
   formatTimePKT,
@@ -339,7 +340,7 @@ export function MembersWorkspace({
       reg_no: m.reg_no ? String(m.reg_no) : "",
       full_name: m.full_name || "",
       father_husband_name: m.father_husband_name || "",
-      cnic: m.cnic || "",
+      cnic: m.cnic ? formatCNIC(m.cnic, `${m.cnic} `) : "",
       gender: m.gender || "Male",
       phone: m.phone || "",
       emergency_contact: m.emergency_contact || "",
@@ -402,7 +403,6 @@ export function MembersWorkspace({
 
       const invNo = String(data.invoice?.invoice_no || "");
       const paidAmt = Number(data.invoice?.paid_amount || 0);
-      const totalAmt = Number(data.invoice?.total_amount || 0);
       setToast({
         tone: "success",
         text: `${created.full_name} saved${invNo ? ` • One combined invoice: ${invNo}` : ""}.`,
@@ -420,15 +420,6 @@ export function MembersWorkspace({
                 message: buildPaymentConfirmationMessage({
                   gymName,
                   memberName: created.full_name || "Member",
-                  invoiceNo: invNo,
-                  paidAmount: paidAmt,
-                  totalAmount: totalAmt,
-                  dueAmount: Number(created.due_amount || 0),
-                  expiryDate: toDateStr(created.expiry_date, ""),
-                  items: (data.items || []) as Array<{
-                    description: string;
-                    amount: number;
-                  }>,
                 }),
                 label: "Send Payment Confirmation",
                 invoiceId: data.invoice?.invoice_id || null,
@@ -509,7 +500,6 @@ export function MembersWorkspace({
 
       const invNo = String(data.invoice?.invoice_no || "");
       const paidAmt = Number(data.invoice?.paid_amount || 0);
-      const totalAmt = Number(data.invoice?.total_amount || 0);
       setToast({
         tone: "success",
         text: `Renewed ${updated.full_name} until ${toDateStr(updated.expiry_date, "")}${
@@ -529,15 +519,6 @@ export function MembersWorkspace({
                 message: buildPaymentConfirmationMessage({
                   gymName,
                   memberName: updated.full_name || "Member",
-                  invoiceNo: invNo,
-                  paidAmount: paidAmt,
-                  totalAmount: totalAmt,
-                  dueAmount: Number(updated.due_amount || 0),
-                  expiryDate: toDateStr(updated.expiry_date, ""),
-                  items: (data.items || []) as Array<{
-                    description: string;
-                    amount: number;
-                  }>,
                 }),
                 label: "Send Payment Confirmation",
                 invoiceId: data.invoice?.invoice_id || null,
@@ -704,7 +685,7 @@ export function MembersWorkspace({
         </button>
       </div>
 
-      {/* Controls (pure client state — never reloads or scrolls to top) */}
+      {/* Controls */}
       <div className="rounded-xl border bg-card/70 p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {filterChips.map((chip) => (
@@ -837,13 +818,14 @@ export function MembersWorkspace({
                         <div className="font-medium">
                           {plan?.name || "Custom Plan"}
                         </div>
-                        {plan?.plan_type && (
+                        {plan?.plan_type && plan.plan_type !== plan.name && (
                           <div className="text-muted-foreground">
                             {plan.plan_type}
                           </div>
                         )}
                         <div className="text-muted-foreground mt-0.5">
-                          Reg Fee: {Number(m.registration_fee || 0) > 0
+                          Reg Fee:{" "}
+                          {Number(m.registration_fee || 0) > 0
                             ? formatCurrency(m.registration_fee)
                             : "Nil"}
                         </div>
@@ -1063,7 +1045,7 @@ export function MembersWorkspace({
         </div>
       </div>
 
-      {/* ADD MEMBER MODAL (Single Combined Invoice) */}
+      {/* ADD MEMBER MODAL */}
       {showAdd && (
         <Modal
           title="Register New Member"
@@ -1142,12 +1124,20 @@ export function MembersWorkspace({
                   />
                 </div>
               </Field>
-              <Field label="CNIC">
+              <Field label="CNIC (auto dashes)">
                 <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={15}
                   value={addForm.cnic}
-                  onChange={(e) => setAddForm({ ...addForm, cnic: e.target.value })}
+                  onChange={(e) =>
+                    setAddForm({
+                      ...addForm,
+                      cnic: formatCNIC(e.target.value, addForm.cnic),
+                    })
+                  }
                   placeholder="35202-1234567-1"
-                  className={inputCls}
+                  className={`${inputCls} font-mono`}
                 />
               </Field>
             </div>
@@ -1375,7 +1365,7 @@ export function MembersWorkspace({
         </Modal>
       )}
 
-      {/* EDIT MEMBER MODAL (Registration Fee editable without fake payments) */}
+      {/* EDIT MEMBER MODAL */}
       {editing && (
         <Modal
           title={`Edit Member — ${editing.full_name}`}
@@ -1412,11 +1402,20 @@ export function MembersWorkspace({
                   className={inputCls}
                 />
               </Field>
-              <Field label="CNIC">
+              <Field label="CNIC (auto dashes)">
                 <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={15}
                   value={editForm.cnic}
-                  onChange={(e) => setEditForm({ ...editForm, cnic: e.target.value })}
-                  className={inputCls}
+                  onChange={(e) =>
+                    setEditForm({
+                      ...editForm,
+                      cnic: formatCNIC(e.target.value, editForm.cnic),
+                    })
+                  }
+                  placeholder="35202-1234567-1"
+                  className={`${inputCls} font-mono`}
                 />
               </Field>
             </div>
@@ -1572,7 +1571,7 @@ export function MembersWorkspace({
         </Modal>
       )}
 
-      {/* RENEW / ACTIVATE MODAL (Combined 1-Invoice Billing) */}
+      {/* RENEW / ACTIVATE MODAL */}
       {renewing && (
         <Modal
           title={`${renewing.status === "inactive" ? "Activate" : "Renew"} — ${renewing.full_name}`}
