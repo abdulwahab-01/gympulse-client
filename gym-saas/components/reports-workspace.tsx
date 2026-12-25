@@ -3,6 +3,8 @@
 import { useMemo, useState } from "react";
 import {
   BarChart3,
+  ChevronLeft,
+  ChevronRight,
   Download,
   ShieldCheck,
   TrendingDown,
@@ -31,9 +33,31 @@ interface ReportsWorkspaceProps {
 type PeriodMode =
   | "current_month"
   | "previous_month"
+  | "month"
   | "this_year"
   | "all"
   | "custom";
+
+const MONTH_OPTIONS = [
+  { value: "01", label: "January" },
+  { value: "02", label: "February" },
+  { value: "03", label: "March" },
+  { value: "04", label: "April" },
+  { value: "05", label: "May" },
+  { value: "06", label: "June" },
+  { value: "07", label: "July" },
+  { value: "08", label: "August" },
+  { value: "09", label: "September" },
+  { value: "10", label: "October" },
+  { value: "11", label: "November" },
+  { value: "12", label: "December" },
+];
+
+function shiftMonthKey(monthKey: string, delta: number): string {
+  const [y, m] = monthKey.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+}
 
 function escapeCsv(val: string | number): string {
   return `"${String(val ?? "").replace(/"/g, '""')}"`;
@@ -84,12 +108,33 @@ export function ReportsWorkspace({
   totalMemberDues,
 }: ReportsWorkspaceProps) {
   const [curY, curM] = todayStr.split("-").map(Number);
+  const currentMonthKey = `${curY}-${pad2(curM)}`;
+  const prevMonthKey = shiftMonthKey(currentMonthKey, -1);
   const curMonthStart = `${curY}-${pad2(curM)}-01`;
   const curMonthEnd = `${curY}-${pad2(curM)}-${pad2(lastDayOfMonth(curY, curM))}`;
 
   const [mode, setMode] = useState<PeriodMode>("current_month");
+  const [selectedMonth, setSelectedMonth] = useState(currentMonthKey);
   const [customFrom, setCustomFrom] = useState(curMonthStart);
   const [customTo, setCustomTo] = useState(curMonthEnd);
+
+  const [selYearStr, selMonthStr] = selectedMonth.split("-");
+  const selYearNum = Number(selYearStr);
+  const yearOptions = Array.from(
+    new Set([curY - 2, curY - 1, curY, curY + 1, selYearNum])
+  ).sort((a, b) => a - b);
+
+  const selectMonth = (nextKey: string) => {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(nextKey)) return;
+    setSelectedMonth(nextKey);
+    if (nextKey === currentMonthKey) {
+      setMode("current_month");
+    } else if (nextKey === prevMonthKey) {
+      setMode("previous_month");
+    } else {
+      setMode("month");
+    }
+  };
 
   const itemsByInvoice = useMemo(() => {
     const map = new Map<string, InvoiceItemRecord[]>();
@@ -112,12 +157,23 @@ export function ReportsWorkspace({
       };
     }
     if (mode === "previous_month") {
-      const py = curM === 1 ? curY - 1 : curY;
-      const pm = curM === 1 ? 12 : curM - 1;
+      const [py, pm] = prevMonthKey.split("-").map(Number);
       return {
         start: `${py}-${pad2(pm)}-01`,
         end: `${py}-${pad2(pm)}-${pad2(lastDayOfMonth(py, pm))}`,
         label: new Date(Date.UTC(py, pm - 1, 1)).toLocaleString("en-US", {
+          month: "long",
+          year: "numeric",
+          timeZone: "UTC",
+        }),
+      };
+    }
+    if (mode === "month" && /^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)) {
+      const [sy, sm] = selectedMonth.split("-").map(Number);
+      return {
+        start: `${sy}-${pad2(sm)}-01`,
+        end: `${sy}-${pad2(sm)}-${pad2(lastDayOfMonth(sy, sm))}`,
+        label: new Date(Date.UTC(sy, sm - 1, 1)).toLocaleString("en-US", {
           month: "long",
           year: "numeric",
           timeZone: "UTC",
@@ -139,7 +195,17 @@ export function ReportsWorkspace({
       };
     }
     return { start: "1970-01-01", end: "2999-12-31", label: "All Time" };
-  }, [mode, curY, curM, curMonthStart, curMonthEnd, customFrom, customTo]);
+  }, [
+    mode,
+    curY,
+    curM,
+    curMonthStart,
+    curMonthEnd,
+    prevMonthKey,
+    selectedMonth,
+    customFrom,
+    customTo,
+  ]);
 
   const calc = useMemo(() => {
     const periodPayments = payments.filter((p) => {
@@ -273,15 +339,16 @@ export function ReportsWorkspace({
   const handleExportCsv = () => {
     const rows = [
       ["Report Period", label],
-      ["Gym Membership Revenue (Rs)", calc.gymOnlyRevenue.toFixed(2)],
-      ["Registration Fee Revenue (Rs)", calc.regRevenue.toFixed(2)],
-      ["Total Gym Revenue excl. PT/Class (Rs)", calc.gymRevenue.toFixed(2)],
-      ["Morning PT Revenue (Rs)", calc.ptMorning.toFixed(2)],
-      ["Morning Class Revenue (Rs)", calc.classMorning.toFixed(2)],
-      ["Evening PT Revenue (Rs)", calc.ptEvening.toFixed(2)],
+      ["Gym Membership Fees (Rs)", calc.gymOnlyRevenue.toFixed(2)],
+      ["Registration Fees (Rs)", calc.regRevenue.toFixed(2)],
+      ["Gym Fees Only (Rs)", calc.gymRevenue.toFixed(2)],
+      ["Morning PT (Rs)", calc.ptMorning.toFixed(2)],
+      ["Morning Class (Rs)", calc.classMorning.toFixed(2)],
+      ["Evening PT (Rs)", calc.ptEvening.toFixed(2)],
+      ["Personal Training & Class Total (Rs)", calc.totalPtAndClass.toFixed(2)],
       ["Combined Gross Revenue — All Completed Payments (Rs)", calc.totalCompleted.toFixed(2)],
-      ["Total Expenses (Rs)", calc.totalExpenses.toFixed(2)],
-      ["Gym Net Profit — excl. PT/Class (Rs)", calc.gymNetProfit.toFixed(2)],
+      ["Gym Expenses (Rs)", calc.totalExpenses.toFixed(2)],
+      ["Gym Net Profit — Gym Fees minus Expenses (Rs)", calc.gymNetProfit.toFixed(2)],
       ["Combined Net — All Payments minus Expenses (Rs)", calc.combinedNet.toFixed(2)],
       ["Reversed / Voided Payments Excluded (Rs)", calc.reversedTotal.toFixed(2)],
       ["Unpaid Invoice Balances in Period (Rs)", calc.unpaidInvoicesBalance.toFixed(2)],
@@ -322,31 +389,121 @@ export function ReportsWorkspace({
         </button>
       </div>
 
-      {/* Period Picker */}
-      <div className="rounded-xl border bg-card/70 p-3.5 flex flex-wrap items-center gap-2 text-xs">
-        {[
-          { id: "current_month" as const, label: "Current Month" },
-          { id: "previous_month" as const, label: "Previous Month" },
-          { id: "this_year" as const, label: "This Year" },
-          { id: "all" as const, label: "All Time" },
-          { id: "custom" as const, label: "Custom Range" },
-        ].map((tab) => (
+      {/* Period Picker + Direct Month/Year Selector */}
+      <div className="rounded-xl border bg-card/70 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            key={tab.id}
             type="button"
-            onClick={() => setMode(tab.id)}
+            onClick={() => selectMonth(currentMonthKey)}
             className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
-              mode === tab.id
+              mode === "current_month"
                 ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
                 : "bg-background hover:bg-muted text-muted-foreground"
             }`}
           >
-            {tab.label}
+            Current Month
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() => selectMonth(prevMonthKey)}
+            className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
+              mode === "previous_month"
+                ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
+                : "bg-background hover:bg-muted text-muted-foreground"
+            }`}
+          >
+            Previous Month
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("this_year")}
+            className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
+              mode === "this_year"
+                ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
+                : "bg-background hover:bg-muted text-muted-foreground"
+            }`}
+          >
+            This Year
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("all")}
+            className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
+              mode === "all"
+                ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
+                : "bg-background hover:bg-muted text-muted-foreground"
+            }`}
+          >
+            All Time
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("custom")}
+            className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
+              mode === "custom"
+                ? "bg-emerald-500 text-zinc-950 border-emerald-500 font-semibold"
+                : "bg-background hover:bg-muted text-muted-foreground"
+            }`}
+          >
+            Custom Range
+          </button>
+        </div>
+
+        {/* Direct Jump to Any Month */}
+        <div
+          className={`flex flex-wrap items-center gap-1.5 rounded-lg border p-1 ${
+            mode === "month"
+              ? "border-emerald-500/45 bg-emerald-500/10"
+              : "border-border bg-background/60"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => selectMonth(shiftMonthKey(selectedMonth, -1))}
+            className="p-1 rounded-md border bg-background hover:bg-muted"
+            title="Previous month"
+            aria-label="Previous month"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <select
+            value={selMonthStr}
+            onChange={(e) => selectMonth(`${selYearStr}-${e.target.value}`)}
+            aria-label="Select month"
+            className="px-2 py-1 rounded-md border bg-background font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+          >
+            {MONTH_OPTIONS.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={selYearStr}
+            onChange={(e) => selectMonth(`${e.target.value}-${selMonthStr}`)}
+            aria-label="Select year"
+            className="px-2 py-1 rounded-md border bg-background font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+          >
+            {yearOptions.map((y) => (
+              <option key={y} value={String(y)}>
+                {y}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => selectMonth(shiftMonthKey(selectedMonth, 1))}
+            className="p-1 rounded-md border bg-background hover:bg-muted"
+            title="Next month"
+            aria-label="Next month"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
         {mode === "custom" && (
-          <div className="flex flex-wrap items-center gap-2 ml-2">
+          <div className="w-full flex flex-wrap items-center gap-2 pt-2 border-t">
+            <span className="text-muted-foreground">Range:</span>
             <input
               type="date"
               value={customFrom}
@@ -368,7 +525,7 @@ export function ReportsWorkspace({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-1">
           <div className="text-[11px] uppercase font-semibold text-emerald-500">
-            Gym Revenue (Excl. PT/Class)
+            Gym Fees Only
           </div>
           <div className="text-2xl font-extrabold text-emerald-500">
             {formatCurrency(calc.gymRevenue)}
@@ -394,20 +551,22 @@ export function ReportsWorkspace({
           <div className="flex items-center justify-between text-[11px] uppercase font-semibold text-teal-400">
             <span>Gym Net Profit</span>
             {calc.gymNetProfit >= 0 ? (
-              <TrendingUp className="h-4 w-4 text-emerald-500" />
+              <TrendingUp className="h-4 w-4 text-green-600 dark:text-green-400" />
             ) : (
-              <TrendingDown className="h-4 w-4 text-rose-400" />
+              <TrendingDown className="h-4 w-4 text-red-600 dark:text-red-400" />
             )}
           </div>
           <div
             className={`text-2xl font-extrabold ${
-              calc.gymNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"
+              calc.gymNetProfit >= 0
+                ? "text-green-600 dark:text-green-400"
+                : "text-red-600 dark:text-red-400"
             }`}
           >
             {formatCurrency(calc.gymNetProfit)}
           </div>
           <div className="text-[11px] text-muted-foreground">
-            Gym Revenue − Expenses
+            Gym fees minus expenses
           </div>
         </div>
 
@@ -428,7 +587,7 @@ export function ReportsWorkspace({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4">
           <div className="text-[11px] uppercase font-semibold text-cyan-400">
-            Morning Training (PT + Class)
+            Morning Training
           </div>
           <div className="text-2xl font-bold mt-1">
             {formatCurrency(calc.morningTraining)}
@@ -440,25 +599,25 @@ export function ReportsWorkspace({
 
         <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-4">
           <div className="text-[11px] uppercase font-semibold text-indigo-400">
-            Evening Training (PT Only)
+            Evening Training
           </div>
           <div className="text-2xl font-bold mt-1">
             {formatCurrency(calc.ptEvening)}
           </div>
           <div className="text-xs text-muted-foreground mt-0.5">
-            Excluded from Gym Net Profit
+            Evening PT only (no group class)
           </div>
         </div>
 
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
-          <div className="text-[11px] uppercase font-semibold text-amber-400">
-            Total PT & Class
+        <div className="rounded-xl border border-zinc-500/30 bg-muted/20 p-4">
+          <div className="text-[11px] uppercase font-semibold text-foreground">
+            Personal Training & Class Total
           </div>
           <div className="text-2xl font-bold mt-1">
             {formatCurrency(calc.totalPtAndClass)}
           </div>
           <div className="text-xs text-muted-foreground mt-0.5">
-            Allocated from combined invoices
+            PT & Class only (gym fees not included)
           </div>
         </div>
       </div>
@@ -542,7 +701,7 @@ export function ReportsWorkspace({
             <thead className="border-b bg-muted/30 text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="p-3">Month</th>
-                <th className="p-3">Gym Revenue</th>
+                <th className="p-3">Gym Fees Only</th>
                 <th className="p-3">PT & Class</th>
                 <th className="p-3">Combined Revenue</th>
                 <th className="p-3">Expenses</th>
@@ -572,7 +731,9 @@ export function ReportsWorkspace({
                       </td>
                       <td
                         className={`p-3 font-bold ${
-                          gymNet >= 0 ? "text-emerald-400" : "text-rose-400"
+                          gymNet >= 0
+                            ? "text-green-600 dark:text-green-400"
+                            : "text-red-600 dark:text-red-400"
                         }`}
                       >
                         {formatCurrency(gymNet)}
