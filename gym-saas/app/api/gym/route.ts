@@ -22,6 +22,7 @@ const OWNER_ONLY_ACTIONS = new Set([
   "owner_decision",
   "update_invoice",
   "void_invoice",
+  "delete_invoice",
   "add_expense",
   "delete_expense",
 ]);
@@ -301,7 +302,11 @@ export async function POST(req: NextRequest) {
 
       const rawGymFeeText = str(body.gym_fee).trim();
       const effectiveGymFee =
-        rawGymFeeText !== "" ? gymParsed.value : accountStatus === "active" ? defaultPlanPrice : 0;
+        rawGymFeeText !== ""
+          ? gymParsed.value
+          : accountStatus === "active"
+          ? defaultPlanPrice
+          : 0;
 
       const items =
         accountStatus === "active"
@@ -327,9 +332,11 @@ export async function POST(req: NextRequest) {
 
       const total = Math.max(0, subtotal - discountAmount);
       const rawPaid = str(body.paid_amount).trim();
-      const paidAmount =
-        rawPaid === "" ? total : Math.max(0, Number(rawPaid));
-      if (accountStatus === "active" && (!Number.isFinite(paidAmount) || paidAmount > total)) {
+      const paidAmount = rawPaid === "" ? total : Math.max(0, Number(rawPaid));
+      if (
+        accountStatus === "active" &&
+        (!Number.isFinite(paidAmount) || paidAmount > total)
+      ) {
         return NextResponse.json(
           {
             ok: false,
@@ -429,7 +436,6 @@ export async function POST(req: NextRequest) {
         );
 
         if (rpcError) {
-          // Clean up freshly created record so no broken half-saved member remains
           await supabase.from("members").delete().eq("id", inserted.id);
           return NextResponse.json(
             { ok: false, error: rpcError.message },
@@ -527,7 +533,6 @@ export async function POST(req: NextRequest) {
       const historyRows: Array<Record<string, unknown>> = [];
       const changesForAudit: Record<string, unknown> = {};
 
-      // Only the gym owner can modify Reg #, Registration Fee, Plan, Expiry Date, Status, or Dues
       if (isOwner) {
         const rawRegNo = str(body.reg_no).trim();
         const nextRegNo = rawRegNo ? parseOptionalPositiveInt(rawRegNo) : null;
@@ -937,7 +942,6 @@ export async function POST(req: NextRequest) {
         memberPatch.registration_fee = regParsed.value;
       }
 
-      // Roll membership cycle (Owner updates previous current row; Manager reuses existing membership link)
       let membershipId: string | null = null;
       if (isOwner) {
         await supabase
@@ -1119,7 +1123,6 @@ export async function POST(req: NextRequest) {
         checkInDate
       );
 
-      // Only hard-block members marked Inactive by the owner
       if (life.isInactive) {
         return NextResponse.json(
           {
@@ -1211,7 +1214,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ---------------------------------------------------------
-    // 8. INVOICES & FOLLOW-UP PAYMENTS (Edit/Void = Owner Only)
+    // 8. INVOICES & FOLLOW-UP PAYMENTS (Edit/Void/Delete = Owner Only)
     // ---------------------------------------------------------
     if (action === "create_invoice") {
       const memberId = str(body.member_id).trim();
@@ -1293,6 +1296,125 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
       }
       return NextResponse.json({ ok: true, result: rpcRes });
+    }
+
+    if (action === "delete_invoice") {
+      const invoiceId = str(body.invoice_id).trim();
+      const reason = str(body.reason).trim() || "Deleted by owner";
+      if (!invoiceId) {
+        return NextResponse.json(
+          { ok: false, error: "Missing invoice_id." },
+          { status: 400 }
+        );
+      }
+
+      const { data: existingInv } = await supabase
+        .from("invoices")
+        .select("id, gym_id, member_id, invoice_no, status, total_amount, paid_amount")
+        .eq("gym_id", gym.id)
+        .eq("id", invoiceId)
+        .maybeSingle();
+
+      if (!existingInv) {
+        return NextResponse.json(
+          { ok: false, error: "Invoice not found." },
+          { status: 404 }
+        );
+      }
+
+      // Safely reverse member due_amount and active payment totals before deleting
+      if (existingInv.status !== "void") {
+        const { error: voidErr } = await supabase.rpc(
+          "void_invoice_with_audit",
+          {
+            p_invoice_id: invoiceId,
+            p_reason: reason,
+          }
+        );
+        if (voidErr) {
+          return NextResponse.json(
+            { ok: false, error: voidErr.message },
+            { status: 400 }
+          );
+        }
+      }
+
+      // Clear any notification references so foreign keys don't block deletion
+      const { data: linkedPays } = await supabase
+        .from("payments")
+        .select("id")
+        .eq("gym_id", gym.id)
+        .eq("invoice_id", invoiceId);
+      const linkedPayIds = (linkedPays || []).map((p) => p.id).filter(Boolean);
+
+      await supabase
+        .from("notifications")
+        .update({ related_invoice_id: null, related_payment_id: null })
+        .eq("gym_id", gym.id)
+        .eq("related_invoice_id", invoiceId);
+
+      if (linkedPayIds.length > 0) {
+        await supabase
+          .from("notifications")
+          .update({ related_payment_id: null })
+          .eq("gym_id", gym.id)
+          .in("related_payment_id", linkedPayIds);
+      }
+
+      const { error: payDelErr } = await supabase
+        .from("payments")
+        .delete()
+        .eq("gym_id", gym.id)
+        .eq("invoice_id", invoiceId);
+      if (payDelErr) {
+        return NextResponse.json(
+          { ok: false, error: payDelErr.message },
+          { status: 400 }
+        );
+      }
+
+      const { error: itemsDelErr } = await supabase
+        .from("invoice_items")
+        .delete()
+        .eq("gym_id", gym.id)
+        .eq("invoice_id", invoiceId);
+      if (itemsDelErr) {
+        return NextResponse.json(
+          { ok: false, error: itemsDelErr.message },
+          { status: 400 }
+        );
+      }
+
+      const { error: invDelErr } = await supabase
+        .from("invoices")
+        .delete()
+        .eq("gym_id", gym.id)
+        .eq("id", invoiceId);
+      if (invDelErr) {
+        return NextResponse.json(
+          { ok: false, error: invDelErr.message },
+          { status: 400 }
+        );
+      }
+
+      await supabase.from("audit_logs").insert({
+        gym_id: gym.id,
+        entity_type: "invoice",
+        entity_id: invoiceId,
+        action: "invoice_deleted",
+        old_data: {
+          invoice_no: existingInv.invoice_no,
+          status: existingInv.status,
+          total_amount: existingInv.total_amount,
+          paid_amount: existingInv.paid_amount,
+        },
+        new_data: null,
+        reason,
+        actor_id: user.id,
+        actor_email: user.email,
+      });
+
+      return NextResponse.json({ ok: true, deleted_id: invoiceId });
     }
 
     // ---------------------------------------------------------
