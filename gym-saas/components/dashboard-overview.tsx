@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   formatCurrency,
+  formatDateDMY,
   pad2,
   PLAN_TYPES,
   type GymRecord,
@@ -354,7 +355,7 @@ export function DashboardOverview({
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-500">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            {isOwner ? "Owner Dashboard" : "Manager Dashboard"} • {todayStr}
+            {isOwner ? "Owner Dashboard" : "Manager Dashboard"} • {formatDateDMY(todayStr)}
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
             {gymInfo.name || "Burn Lab Gym"}
@@ -436,7 +437,7 @@ export function DashboardOverview({
         </div>
       </div>
 
-      {/* Follow-Up Alerts Strip (exact counts for today, tomorrow, and 2 days) */}
+      {/* Follow-Up Alerts Strip */}
       {hasAlerts && (
         <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
@@ -490,7 +491,7 @@ export function DashboardOverview({
         </div>
       )}
 
-      {/* Member Overview Cards (Active = GREEN, Expiring soon = RED) */}
+      {/* Member Overview Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <Link
           href="/protected/members"
@@ -575,7 +576,6 @@ export function DashboardOverview({
               </p>
             </div>
 
-            {/* Direct Month / Year Picker */}
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <button
                 type="button"
@@ -642,7 +642,6 @@ export function DashboardOverview({
             </div>
           </div>
 
-          {/* Top Row — Gym Fees Only */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5">
               <div className="text-[11px] uppercase font-semibold text-muted-foreground">
@@ -699,7 +698,6 @@ export function DashboardOverview({
             </div>
           </div>
 
-          {/* Bottom Row — Personal Training & Class Only (NO Gym Fees Added) */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
             <div className="rounded-lg border border-cyan-500/25 bg-cyan-500/5 p-3 text-xs">
               <div className="font-semibold text-cyan-400">
@@ -790,7 +788,6 @@ export function DashboardOverview({
           </div>
         </div>
 
-        {/* Membership Plans (Gym Fee Only) */}
         <div className="rounded-xl border bg-card/70 p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -827,7 +824,7 @@ export function DashboardOverview({
                   <div>
                     <div className="font-semibold flex items-center gap-1.5 flex-wrap">
                       <span>{p.name}</span>
-                      {p.plan_type && (
+                      {p.plan_type && p.plan_type !== p.name && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
                           {p.plan_type}
                         </span>
