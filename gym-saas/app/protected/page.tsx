@@ -20,9 +20,9 @@ import {
 export default async function ProtectedDashboard({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; month?: string }>;
 }) {
-  const { error: errorMessage } = await searchParams;
+  const { error: errorMessage, month: monthParam } = await searchParams;
   const ctx = await getGymContext();
 
   if (!ctx.user) {
@@ -137,10 +137,16 @@ export default async function ProtectedDashboard({
   }
 
   const supabase = await createClient();
-  const [curY, curM] = ctx.todayStr.split("-").map(Number);
-  const monthStart = `${curY}-${pad2(curM)}-01`;
-  const monthEnd = `${curY}-${pad2(curM)}-${pad2(lastDayOfMonth(curY, curM))}`;
-  const monthLabel = new Date(Date.UTC(curY, curM - 1, 1)).toLocaleString(
+  const currentMonthKey = ctx.todayStr.slice(0, 7);
+  const selectedMonth =
+    monthParam && /^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam)
+      ? monthParam
+      : currentMonthKey;
+
+  const [selY, selM] = selectedMonth.split("-").map(Number);
+  const monthStart = `${selY}-${pad2(selM)}-01`;
+  const monthEnd = `${selY}-${pad2(selM)}-${pad2(lastDayOfMonth(selY, selM))}`;
+  const monthLabel = new Date(Date.UTC(selY, selM - 1, 1)).toLocaleString(
     "en-US",
     { month: "long", year: "numeric", timeZone: "UTC" }
   );
@@ -285,6 +291,7 @@ export default async function ProtectedDashboard({
     keptActiveCount,
     todayAttendance: uniqueTodayCheckIns,
     totalDues,
+    selectedMonth,
     monthLabel,
     gymRevenue,
     morningPtRevenue,
