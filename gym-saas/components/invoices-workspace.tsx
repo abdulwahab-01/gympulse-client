@@ -24,6 +24,7 @@ import {
   buildPaymentConfirmationMessage,
   buildWaUrl,
   formatCurrency,
+  formatDateDMY,
   formatDateTimePKT,
   ITEM_TYPE_LABELS,
   PAYMENT_METHODS,
@@ -129,7 +130,6 @@ export function InvoicesWorkspace({
   const [formError, setFormError] = useState("");
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  // Create Combined Invoice Form
   const [createForm, setCreateForm] = useState({
     member_id: members[0]?.id || "",
     billing_date: todayStr,
@@ -142,7 +142,6 @@ export function InvoicesWorkspace({
   const [createItems, setCreateItems] =
     useState<EditableItem[]>(DEFAULT_CREATE_ITEMS);
 
-  // Edit Invoice Form (Owner Only)
   const [editItems, setEditItems] = useState<EditableItem[]>([]);
   const [editForm, setEditForm] = useState({
     discount_amount: "0",
@@ -151,7 +150,6 @@ export function InvoicesWorkspace({
     reason: "",
   });
 
-  // Add Payment Form
   const [payForm, setPayForm] = useState({
     amount: "",
     paid_on: todayStr,
@@ -160,7 +158,6 @@ export function InvoicesWorkspace({
     idempotency_key: "",
   });
 
-  // Delete Reason Form (Owner Only)
   const [deleteReason, setDeleteReason] = useState("");
 
   useEffect(() => {
@@ -508,12 +505,6 @@ export function InvoicesWorkspace({
                 message: buildPaymentConfirmationMessage({
                   gymName,
                   memberName: mem.full_name || "Member",
-                  invoiceNo: invNo,
-                  paidAmount: paidNum,
-                  totalAmount: createTotals.total,
-                  dueAmount: Math.max(0, createTotals.total - paidNum),
-                  expiryDate: toDateStr(mem.expiry_date, ""),
-                  items: cleanItems,
                 }),
                 invoiceId: String(data.invoice?.invoice_id || ""),
                 paymentId: data.invoice?.payment_id || null,
@@ -622,7 +613,6 @@ export function InvoicesWorkspace({
       }
       await refreshData();
       router.refresh();
-      const mem = paying.member_id ? membersById.get(paying.member_id) : undefined;
       const newPaidTotal = Number(
         data.result?.paid_amount || paying.paid_amount + amt
       );
@@ -643,12 +633,6 @@ export function InvoicesWorkspace({
                 message: buildPaymentConfirmationMessage({
                   gymName,
                   memberName: paying.members.full_name || "Member",
-                  invoiceNo: paying.invoice_no,
-                  paidAmount: amt,
-                  totalAmount: paying.total_amount,
-                  dueAmount: Math.max(0, paying.total_amount - newPaidTotal),
-                  expiryDate: mem ? toDateStr(mem.expiry_date, "") : "",
-                  items: paying.invoice_items || [],
                 }),
                 invoiceId: paying.id,
                 paymentId: data.result?.payment_id || null,
@@ -706,7 +690,6 @@ export function InvoicesWorkspace({
       return;
     }
 
-    const memProfile = inv.member_id ? membersById.get(inv.member_id) : undefined;
     const dueBal =
       inv.status === "void" ? 0 : Math.max(0, inv.total_amount - inv.paid_amount);
     const invPayments = paymentsByInvoice.get(inv.id) || [];
@@ -719,19 +702,13 @@ export function InvoicesWorkspace({
         ? buildPaymentConfirmationMessage({
             gymName,
             memberName: inv.members?.full_name || "Member",
-            invoiceNo: inv.invoice_no,
-            paidAmount: inv.paid_amount,
-            totalAmount: inv.total_amount,
-            dueAmount: dueBal,
-            expiryDate: memProfile ? toDateStr(memProfile.expiry_date, "") : "",
-            items: inv.invoice_items || [],
           })
         : [
             `Assalam-o-Alaikum ${inv.members?.full_name || "Member"},`,
             `Here is your invoice summary from *${gymName}*:`,
             ``,
             `Receipt #: ${inv.invoice_no}`,
-            `Date: ${toDateStr(inv.billing_date)}`,
+            `Date: ${formatDateDMY(inv.billing_date)}`,
             ...(inv.invoice_items || []).map(
               (it) =>
                 `- ${it.description}: Rs. ${Number(it.amount).toLocaleString("en-US")}`
@@ -754,10 +731,8 @@ export function InvoicesWorkspace({
       return;
     }
 
-    // Open synchronously so browsers don't block the tab
     window.open(waUrl, "_blank", "noopener,noreferrer");
 
-    // Log silently if not already recorded
     if (inv.member_id && inv.paid_amount > 0 && inv.status !== "void") {
       const dedupeKey = buildNotificationDedupeKey(
         inv.member_id,
@@ -840,7 +815,7 @@ export function InvoicesWorkspace({
   ${inv.status === "void" ? `<div class="void-stamp">VOIDED RECEIPT</div>` : ""}
   <div class="line"></div>
   <div class="row"><span>Invoice #:</span><span class="bold">${escapeHtml(inv.invoice_no)}</span></div>
-  <div class="row"><span>Date:</span><span>${escapeHtml(toDateStr(inv.billing_date))}</span></div>
+  <div class="row"><span>Date:</span><span>${escapeHtml(formatDateDMY(inv.billing_date))}</span></div>
   ${inv.members?.reg_no ? `<div class="row"><span>Reg #:</span><span class="bold">#${inv.members.reg_no}</span></div>` : ""}
   <div class="row"><span>Member:</span><span class="bold">${escapeHtml(inv.members?.full_name || "Member")}</span></div>
   <div class="row"><span>Status:</span><span class="bold">${escapeHtml(inv.status.toUpperCase())}</span></div>
@@ -947,7 +922,7 @@ export function InvoicesWorkspace({
       y += 22;
       drawPair("Invoice #", inv.invoice_no, y, true);
       y += 20;
-      drawPair("Date", toDateStr(inv.billing_date), y);
+      drawPair("Date", formatDateDMY(inv.billing_date), y);
       y += 20;
       if (inv.members?.reg_no) {
         drawPair("Reg #", `#${inv.members.reg_no}`, y, true);
@@ -1206,9 +1181,6 @@ export function InvoicesWorkspace({
                       ? 0
                       : Math.max(0, inv.total_amount - inv.paid_amount);
                   const mem = inv.members;
-                  const memProfile = inv.member_id
-                    ? membersById.get(inv.member_id)
-                    : undefined;
                   const invPayments = paymentsByInvoice.get(inv.id) || [];
                   const latestCompletedPay = invPayments.find(
                     (p) => (p.status || "completed") === "completed"
@@ -1235,7 +1207,7 @@ export function InvoicesWorkspace({
                           {inv.invoice_no}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          {toDateStr(inv.billing_date)}
+                          {formatDateDMY(inv.billing_date, "—")}
                         </div>
                       </td>
                       <td className="p-3">
@@ -1342,14 +1314,6 @@ export function InvoicesWorkspace({
                                 message={buildPaymentConfirmationMessage({
                                   gymName,
                                   memberName: mem.full_name || "Member",
-                                  invoiceNo: inv.invoice_no,
-                                  paidAmount: inv.paid_amount,
-                                  totalAmount: inv.total_amount,
-                                  dueAmount: balance,
-                                  expiryDate: memProfile
-                                    ? toDateStr(memProfile.expiry_date, "")
-                                    : "",
-                                  items: inv.invoice_items || [],
                                 })}
                                 onLogged={(n) =>
                                   setNotifications((prev) => [
@@ -1958,7 +1922,7 @@ export function InvoicesWorkspace({
         </Modal>
       )}
 
-      {/* RECEIPT PREVIEW MODAL (Print / PDF, Copy Image, WhatsApp) */}
+      {/* RECEIPT PREVIEW MODAL */}
       {viewing && (
         <Modal
           title={`Receipt Preview — ${viewing.invoice_no}`}
@@ -1992,7 +1956,7 @@ export function InvoicesWorkspace({
               </div>
               <div className="flex justify-between">
                 <span>Date:</span>
-                <span>{toDateStr(viewing.billing_date)}</span>
+                <span>{formatDateDMY(viewing.billing_date)}</span>
               </div>
               {viewing.members?.reg_no && (
                 <div className="flex justify-between">
