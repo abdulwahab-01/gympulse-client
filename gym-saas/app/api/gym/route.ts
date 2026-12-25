@@ -24,6 +24,7 @@ const OWNER_ONLY_ACTIONS = new Set([
   "void_invoice",
   "delete_invoice",
   "add_expense",
+  "toggle_expense_paid",
   "delete_expense",
 ]);
 
@@ -252,7 +253,6 @@ export async function POST(req: NextRequest) {
       const ptShift: "morning" | "evening" =
         str(body.pt_shift) === "evening" ? "evening" : "morning";
 
-      // Resolve Reg # (auto max + 1 per branch if blank)
       let regNo: number;
       const rawRegNo = str(body.reg_no).trim();
       if (rawRegNo) {
@@ -491,7 +491,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ---------------------------------------------------------
-    // 3. EDIT MEMBER (Registration fee editable; NEVER fakes revenue)
+    // 3. EDIT MEMBER
     // ---------------------------------------------------------
     if (action === "edit_member") {
       const memberId = str(body.member_id).trim();
@@ -770,7 +770,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ---------------------------------------------------------
-    // 5. OWNER EXPIRY DECISION (7-Day Grace / Pending Decision)
+    // 5. OWNER EXPIRY DECISION
     // ---------------------------------------------------------
     if (action === "owner_decision") {
       const memberId = str(body.member_id).trim();
@@ -1322,7 +1322,6 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Safely reverse member due_amount and active payment totals before deleting
       if (existingInv.status !== "void") {
         const { error: voidErr } = await supabase.rpc(
           "void_invoice_with_audit",
@@ -1339,7 +1338,6 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Clear any notification references so foreign keys don't block deletion
       const { data: linkedPays } = await supabase
         .from("payments")
         .select("id")
@@ -1418,7 +1416,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ---------------------------------------------------------
-    // 9. EXPENSES (Owner Only)
+    // 9. EXPENSES (Owner Only — includes Cleared/Paid status)
     // ---------------------------------------------------------
     if (action === "add_expense") {
       const title = str(body.title).trim();
@@ -1429,6 +1427,7 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+      const isPaid = Boolean(body.is_paid);
       const { data: expense, error } = await supabase
         .from("expenses")
         .insert({
@@ -1439,8 +1438,39 @@ export async function POST(req: NextRequest) {
           expense_date: /^\d{4}-\d{2}-\d{2}$/.test(str(body.expense_date))
             ? str(body.expense_date)
             : todayStr,
+          is_paid: isPaid,
+          paid_at: isPaid ? new Date().toISOString() : null,
         })
-        .select("id, gym_id, title, category, amount, expense_date, created_at")
+        .select(
+          "id, gym_id, title, category, amount, expense_date, is_paid, paid_at, created_at"
+        )
+        .single();
+      if (error) {
+        return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true, expense });
+    }
+
+    if (action === "toggle_expense_paid") {
+      const expenseId = str(body.expense_id).trim();
+      const nextPaid = Boolean(body.is_paid);
+      if (!expenseId) {
+        return NextResponse.json(
+          { ok: false, error: "Missing expense_id." },
+          { status: 400 }
+        );
+      }
+      const { data: expense, error } = await supabase
+        .from("expenses")
+        .update({
+          is_paid: nextPaid,
+          paid_at: nextPaid ? new Date().toISOString() : null,
+        })
+        .eq("gym_id", gym.id)
+        .eq("id", expenseId)
+        .select(
+          "id, gym_id, title, category, amount, expense_date, is_paid, paid_at, created_at"
+        )
         .single();
       if (error) {
         return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
@@ -1462,7 +1492,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ---------------------------------------------------------
-    // 10. WHATSAPP NOTIFICATION LOGGING (Deduplication via DB)
+    // 10. WHATSAPP NOTIFICATION LOGGING
     // ---------------------------------------------------------
     if (action === "log_notification") {
       const memberId = str(body.member_id).trim();
