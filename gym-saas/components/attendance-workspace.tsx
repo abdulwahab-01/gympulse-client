@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
+  formatDateDMY,
   formatTimePKT,
   getMemberLifecycle,
   lastDayOfMonth,
@@ -88,7 +89,6 @@ export function AttendanceWorkspace({
   const [quickBusy, setQuickBusy] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  // Per-member History modal (zero page reload)
   const [historyMember, setHistoryMember] = useState<MemberRecord | null>(null);
   const [historyRows, setHistoryRows] = useState<CheckInRow[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -101,6 +101,15 @@ export function AttendanceWorkspace({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [historyMember]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(
+      () => setToast(null),
+      toast.tone === "error" ? 4000 : 2500
+    );
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const sortedPool = useMemo(() => {
     const pool = initialMembers.filter((m) => {
@@ -314,7 +323,7 @@ export function AttendanceWorkspace({
       removeCheckInLocally(memberId, dateKey);
       setToast({
         tone: "success",
-        text: `Removed attendance for ${fullName} on ${dateKey}.`,
+        text: `Removed attendance for ${fullName} on ${formatDateDMY(dateKey)}.`,
       });
     } finally {
       setBusyId(null);
@@ -391,11 +400,12 @@ export function AttendanceWorkspace({
 
   const handleExportCsv = () => {
     const mName = monthLabel(loadedMonth);
+    const displaySelected = formatDateDMY(selectedDate);
     const headers = [
       "Reg #",
       "Member Name",
       "Phone",
-      `Status on ${selectedDate}`,
+      `Status on ${displaySelected}`,
       "Check-In Time",
       `Days Present (${mName})`,
       `Last Visit (${mName})`,
@@ -411,7 +421,7 @@ export function AttendanceWorkspace({
         visited ? "Present" : "Absent",
         visited && timeVal !== "marked" ? formatTimePKT(timeVal) : visited ? "Marked" : "",
         count,
-        lastVisit[m.id] || "",
+        lastVisit[m.id] ? formatDateDMY(lastVisit[m.id]) : "",
       ]
         .map(escapeCsv)
         .join(",");
@@ -421,7 +431,7 @@ export function AttendanceWorkspace({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${gymName.replace(/\s+/g, "-").toLowerCase()}-attendance-${selectedDate}.csv`;
+    a.download = `${gymName.replace(/\s+/g, "-").toLowerCase()}-attendance-${displaySelected}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -430,6 +440,7 @@ export function AttendanceWorkspace({
   const daysInSelMonth = lastDayOfMonth(selY, selM);
   const firstWeekday = new Date(Date.UTC(selY, selM - 1, 1)).getUTCDay();
   const activeMonthLabel = monthLabel(loadedMonth);
+  const displaySelectedDate = formatDateDMY(selectedDate);
   const modalMonthSet = useMemo(() => {
     if (!historyMember) return new Set<string>();
     return new Set(monthDates[historyMember.id] || []);
@@ -455,7 +466,7 @@ export function AttendanceWorkspace({
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border bg-card hover:bg-muted transition-colors"
         >
           <Download className="h-3.5 w-3.5" />
-          Export CSV ({selectedDate})
+          Export CSV ({displaySelectedDate})
         </button>
       </div>
 
@@ -614,7 +625,7 @@ export function AttendanceWorkspace({
               <tr>
                 <th className="p-3">Reg #</th>
                 <th className="p-3">Member</th>
-                <th className="p-3">Status ({selectedDate})</th>
+                <th className="p-3">Status ({displaySelectedDate})</th>
                 <th className="p-3">Time</th>
                 <th className="p-3">{activeMonthLabel}</th>
                 <th className="p-3">Last Visit</th>
@@ -681,7 +692,7 @@ export function AttendanceWorkspace({
                         </span>
                       </td>
                       <td className="p-3 font-mono text-xs text-muted-foreground">
-                        {last || "—"}
+                        {last ? formatDateDMY(last) : "—"}
                       </td>
                       <td className="p-3">
                         <div className="flex flex-wrap items-center gap-2">
@@ -833,7 +844,7 @@ export function AttendanceWorkspace({
                       >
                         <div>
                           <span className="font-mono font-semibold text-emerald-400">
-                            {row.checked_in_date}
+                            {formatDateDMY(row.checked_in_date)}
                           </span>
                           {row.created_at && (
                             <span className="text-[11px] text-muted-foreground ml-2">
@@ -884,29 +895,30 @@ export function AttendanceWorkspace({
         </div>
       )}
 
-      {/* Toast */}
+      {/* Compact Auto-Dismissing Toast */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border p-3.5 shadow-2xl flex items-start gap-2.5 text-xs ${
+          className={`fixed bottom-4 right-4 z-50 max-w-xs rounded-lg border px-3 py-2 shadow-lg flex items-start gap-2 text-xs font-medium ${
             toast.tone === "error"
-              ? "bg-rose-950/95 border-rose-500/50 text-rose-200"
+              ? "bg-red-950/95 border-red-500/50 text-red-100"
               : toast.tone === "warning"
               ? "bg-amber-950/95 border-amber-500/50 text-amber-200"
-              : "bg-card border-emerald-500/40 text-foreground"
+              : "bg-card border-green-500/40 text-foreground"
           }`}
         >
           {toast.tone === "success" ? (
-            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-green-500 shrink-0 mt-0.5" />
           ) : (
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
           )}
           <span className="flex-1">{toast.text}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="opacity-70 hover:opacity-100"
+            className="opacity-60 hover:opacity-100 mt-0.5"
+            aria-label="Close"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3 w-3" />
           </button>
         </div>
       )}
